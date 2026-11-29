@@ -28,6 +28,7 @@ const (
 	PermCaseClose          Permission = "case.close"
 	PermEvidenceDownload   Permission = "evidence.download"
 	PermDashboardView      Permission = "dashboard.view"
+	PermDashboardWorkload  Permission = "dashboard.workload"
 )
 
 var permissionMatrix = map[Permission][]string{
@@ -51,6 +52,7 @@ var permissionMatrix = map[Permission][]string{
 	PermCaseClose:          {RoleSatgas},
 	PermEvidenceDownload:   {RoleSatgas, RolePejabat}, // pejabat: lampiran kasus yang diajukan
 	PermDashboardView:      {RoleSatgas, RolePejabat},
+	PermDashboardWorkload:  {RoleSatgas}, // beban kasus per anggota bersifat operasional
 }
 
 // Allowed melaporkan apakah role boleh melakukan aksi. Aksi yang tidak

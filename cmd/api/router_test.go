@@ -233,6 +233,9 @@ func TestCaseRoutesTerdaftarDanTerlindungi(t *testing.T) {
 		{http.MethodPost, "/api/cases/1/delivery"},
 		{http.MethodPost, "/api/cases/1/close"},
 		{http.MethodGet, "/api/evidences/1/download"},
+		{http.MethodGet, "/api/dashboard/summary"},
+		{http.MethodGet, "/api/dashboard/distribution"},
+		{http.MethodGet, "/api/dashboard/workload"},
 	}
 	for _, route := range routes {
 		rec := send(h, route.method, route.path, "", "")

@@ -14,6 +14,11 @@
 // pengembangan dan demonstrasi (Satgas A/B/C dan Pejabat A) yang tidak
 // diwajibkan mengganti password. Password demo: SEED_DEMO_PASSWORD, atau nilai
 // bawaan di bawah. Jangan pernah dipakai dengan data nyata.
+//
+// Dengan -cases N (hanya di luar production) dibuat N kasus dummy untuk
+// dashboard dan uji beban, tanpa berkas bukti. -reset-cases menghapus kasus
+// dummy tersebut (ditandai pada kolom chronology) sebelum seed ulang. Kedua
+// flag ini menolak APP_ENV production.
 package main
 
 import (
@@ -40,6 +45,7 @@ const (
 	source         = "seed"
 	connectTimeout = 15 * time.Second
 	opTimeout      = 60 * time.Second
+	casesTimeout   = 10 * time.Minute
 
 	// defaultDemoPassword hanya dipakai bila SEED_DEMO_PASSWORD kosong dan
 	// -demo aktif di lingkungan non-production.
@@ -68,11 +74,17 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	demo := fs.Bool("demo", false, "buat juga akun demo (hanya di luar production)")
+	cases := fs.Int("cases", 0, "jumlah kasus dummy dashboard yang dibuat (hanya di luar production)")
+	resetCases := fs.Bool("reset-cases", false, "hapus kasus dummy buatan -cases sebelum seed (hanya di luar production)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
 		say(stderr, "argumen tidak dikenal:", strings.Join(fs.Args(), " "))
+		return exitUsage
+	}
+	if *cases < 0 {
+		say(stderr, "-cases tidak boleh negatif")
 		return exitUsage
 	}
 
@@ -84,6 +96,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	}
 	if *demo && isProduction(cfg.AppEnv) {
 		say(stderr, "-demo ditolak: APP_ENV production tidak boleh memakai akun demo")
+		return exitFailure
+	}
+	if isProduction(cfg.AppEnv) && (*cases > 0 || *resetCases) {
+		say(stderr, "-cases dan -reset-cases ditolak: APP_ENV production tidak boleh memakai data dummy")
 		return exitFailure
 	}
 
@@ -102,16 +118,45 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	}
 	defer pool.Close()
 
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	svc, err := auth.NewService(pool, audit.NewService(), logger, auth.OptionsFromConfig(cfg))
-	if err != nil {
-		say(stderr, "gagal menyiapkan layanan autentikasi:", err)
-		return exitFailure
+	timeout := opTimeout
+	if *cases > 0 {
+		timeout = casesTimeout
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	code := exitOK
+	if len(accounts) > 0 {
+		logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		svc, err := auth.NewService(pool, audit.NewService(), logger, auth.OptionsFromConfig(cfg))
+		if err != nil {
+			say(stderr, "gagal menyiapkan layanan autentikasi:", err)
+			return exitFailure
+		}
+		if seed(ctx, svc, accounts, stdout, stderr) != exitOK {
+			code = exitFailure
+		}
+	} else if *cases == 0 && !*resetCases {
+		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_USERNAME/EMAIL atau SEED_PEJABAT_USERNAME/EMAIL, atau pakai -demo.")
 	}
 
-	ctx, cancel = context.WithTimeout(context.Background(), opTimeout)
-	defer cancel()
-	return seed(ctx, svc, accounts, stdout, stderr)
+	if *resetCases {
+		deleted, err := resetSeedCases(ctx, pool)
+		if err != nil {
+			say(stderr, "gagal menghapus kasus dummy:", err)
+			code = exitFailure
+		} else {
+			sayf(stdout, "Dihapus %d kasus dummy.\n", deleted)
+		}
+	}
+
+	if *cases > 0 {
+		if err := seedCases(ctx, pool, *cases, stdout); err != nil {
+			say(stderr, "gagal membuat kasus dummy:", err)
+			code = exitFailure
+		}
+	}
+	return code
 }
 
 func isProduction(env string) bool {
