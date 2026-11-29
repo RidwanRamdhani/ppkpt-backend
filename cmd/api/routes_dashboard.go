@@ -16,7 +16,10 @@ func registerDashboardRoutes(mux *http.ServeMux, deps Dependencies) {
 	}
 
 	handler := dashboard.NewHandler(
-		dashboard.NewService(deps.Pool, deps.Logger), deps.Logger)
+		dashboard.NewService(deps.Pool, deps.Logger, dashboard.Options{
+			WarnReviewDays: deps.Config.Deadline.WarnReviewDays,
+			WarnExamDays:   deps.Config.Deadline.WarnExamDays,
+		}), deps.Logger)
 
 	mux.Handle("GET /api/dashboard/summary",
 		deps.Auth.Protect(auth.PermDashboardView, http.HandlerFunc(handler.Summary)))

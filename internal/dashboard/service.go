@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
@@ -18,19 +19,44 @@ type Actor struct {
 	Role   string
 }
 
+const (
+	defaultWarnReviewDays = 2
+	defaultWarnExamDays   = 7
+)
+
+// Options mengatur ambang peringatan tenggat yang dipakai indikator dashboard
+// (FR-44). Nilai <= 0 diganti default.
+type Options struct {
+	WarnReviewDays int
+	WarnExamDays   int
+}
+
 // Service menyediakan agregat dashboard. Seluruh operasinya hanya membaca data;
 // perubahan status tetap menjadi tanggung jawab modul workflow.
 type Service struct {
-	pool   *pgxpool.Pool
-	logger *slog.Logger
+	pool           *pgxpool.Pool
+	logger         *slog.Logger
+	warnReviewDays int
+	warnExamDays   int
 }
 
 // NewService membuat layanan dashboard. logger boleh nil.
-func NewService(pool *pgxpool.Pool, logger *slog.Logger) *Service {
+func NewService(pool *pgxpool.Pool, logger *slog.Logger, opts Options) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{pool: pool, logger: logger}
+	if opts.WarnReviewDays <= 0 {
+		opts.WarnReviewDays = defaultWarnReviewDays
+	}
+	if opts.WarnExamDays <= 0 {
+		opts.WarnExamDays = defaultWarnExamDays
+	}
+	return &Service{
+		pool:           pool,
+		logger:         logger,
+		warnReviewDays: opts.WarnReviewDays,
+		warnExamDays:   opts.WarnExamDays,
+	}
 }
 
 // Summary mengembalikan ringkasan kasus per status dan tren bulanan (FR-42).
@@ -63,7 +89,8 @@ func (s *Service) Summary(ctx context.Context, actor Actor, f Filter) (SummaryRe
 	return resp, nil
 }
 
-// Distribution mengembalikan distribusi kasus per dimensi (FR-43).
+// Distribution mengembalikan distribusi kasus per dimensi (FR-43) serta
+// indikator tenggat dan rata-rata lama tahap (FR-44).
 func (s *Service) Distribution(ctx context.Context, actor Actor, f Filter) (DistributionResponse, error) {
 	if !canViewDashboard(actor.Role) {
 		return DistributionResponse{}, httpx.ErrForbidden()
@@ -77,6 +104,7 @@ func (s *Service) Distribution(ctx context.Context, actor Actor, f Filter) (Dist
 		ByFaculty:          []Bucket{},
 		ByReportedCategory: []Bucket{},
 		BySanctionSeverity: []Bucket{},
+		AverageStageDays:   []StageDuration{},
 	}
 
 	var err error
@@ -101,6 +129,13 @@ func (s *Service) Distribution(ctx context.Context, actor Actor, f Filter) (Dist
 		return DistributionResponse{}, fmt.Errorf("dashboard: distribusi status: %w", err)
 	}
 	resp.ByStatus = statusBuckets(statusCounts)
+
+	if resp.Deadlines, err = s.deadlines(ctx); err != nil {
+		return DistributionResponse{}, fmt.Errorf("dashboard: indikator tenggat: %w", err)
+	}
+	if resp.AverageStageDays, err = s.stageDurations(ctx, f); err != nil {
+		return DistributionResponse{}, fmt.Errorf("dashboard: rata-rata lama tahap: %w", err)
+	}
 	return resp, nil
 }
 
@@ -183,6 +218,59 @@ func (s *Service) queryCounts(ctx context.Context, query string, from, to time.T
 		return nil, err
 	}
 	return counts, nil
+}
+
+// deadlines menghitung kasus terbuka yang mendekati/melewati tenggat (FR-44).
+func (s *Service) deadlines(ctx context.Context) (DeadlinesView, error) {
+	var view DeadlinesView
+	err := s.pool.QueryRow(ctx, deadlineSummarySQL, s.warnReviewDays, s.warnExamDays).Scan(
+		&view.Review.Overdue,
+		&view.Review.Approaching,
+		&view.Exam.Overdue,
+		&view.Exam.Approaching,
+	)
+	if err != nil {
+		return DeadlinesView{}, err
+	}
+	return view, nil
+}
+
+// stageDurations menghitung rata-rata lama tiap tahap untuk kasus pada
+// periode terpilih, lalu mengurutkannya sesuai urutan status kanonik.
+func (s *Service) stageDurations(ctx context.Context, f Filter) ([]StageDuration, error) {
+	rows, err := s.pool.Query(ctx, stageDurationSQL, f.From, f.To)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	durations := make([]StageDuration, 0, len(statusOrder))
+	for rows.Next() {
+		var duration StageDuration
+		if err := rows.Scan(&duration.Stage, &duration.AverageDays); err != nil {
+			return nil, err
+		}
+		durations = append(durations, duration)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.SliceStable(durations, func(i, j int) bool {
+		return statusRank(durations[i].Stage) < statusRank(durations[j].Stage)
+	})
+	return durations, nil
+}
+
+// statusRank mengembalikan posisi status pada urutan kanonik; status tak
+// dikenal diletakkan paling akhir.
+func statusRank(label string) int {
+	for i, status := range statusOrder {
+		if string(status) == label {
+			return i
+		}
+	}
+	return len(statusOrder)
 }
 
 // monthlyTrend mengisi bulan yang tidak memiliki kasus dengan nol agar grafik

@@ -62,7 +62,8 @@ func newIntegrationEnv(t *testing.T) *integrationEnv {
 		pool:   pool,
 		prefix: prefix,
 		svc: dashboard.NewService(pool,
-			slog.New(slog.NewTextHandler(io.Discard, nil))),
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			dashboard.Options{WarnReviewDays: 2, WarnExamDays: 7}),
 	}
 	env.satgasA = env.user(auth.RoleSatgas, "satgas_a")
 	env.satgasB = env.user(auth.RoleSatgas, "satgas_b")
@@ -122,6 +123,8 @@ type reportSeed struct {
 	reportedCategory *string
 	conclusion       string
 	severity         string
+	reviewDue        *time.Time
+	examDue          *time.Time
 }
 
 func (e *integrationEnv) report(seed reportSeed) int64 {
@@ -133,10 +136,12 @@ func (e *integrationEnv) report(seed reportSeed) int64 {
 	err := e.pool.QueryRow(ctx, `
 		INSERT INTO reports
 			(case_number, pin_hash, channel, status, reporter_is_victim,
-			 chronology, consent_at, assigned_to, created_at, updated_at)
-		VALUES ($1, 'x', $2, $3, TRUE, 'Kronologi uji dashboard', now(), $4, $5, $5)
+			 chronology, consent_at, assigned_to, created_at, updated_at,
+			 review_due_at, exam_due_at)
+		VALUES ($1, 'x', $2, $3, TRUE, 'Kronologi uji dashboard', now(), $4, $5, $5, $6, $7)
 		RETURNING id`,
 		caseNumber, seed.channel, seed.status, seed.assigned, seed.createdAt,
+		seed.reviewDue, seed.examDue,
 	).Scan(&id)
 	if err != nil {
 		e.t.Fatalf("buat laporan %s: %v", caseNumber, err)
@@ -444,4 +449,183 @@ func TestIntegrationOtorisasi(t *testing.T) {
 
 func isForbidden(err error) bool {
 	return err != nil && httpx.FromError(err).Status == 403
+}
+
+// seedDeadlineReports membuat kasus terbuka dengan tenggat relatif terhadap
+// hari ini (WIB) agar indikator FR-44 teruji tanpa bergantung tanggal fixture.
+func (e *integrationEnv) seedDeadlineReports() {
+	e.t.Helper()
+	now := time.Now().In(deadline.Jakarta)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, deadline.Jakarta)
+	due := func(days int) *time.Time {
+		at := today.AddDate(0, 0, days)
+		return &at
+	}
+	created := today.AddDate(0, 0, -10)
+
+	e.report(reportSeed{
+		suffix: "11", status: "PENELAAHAN", channel: "HOTLINE",
+		createdAt: created, violation: "FISIK", reviewDue: due(-1),
+	})
+	e.report(reportSeed{
+		suffix: "12", status: "PENELAAHAN", channel: "HOTLINE",
+		createdAt: created, violation: "FISIK", reviewDue: due(1),
+	})
+	e.report(reportSeed{
+		suffix: "13", status: "PENELAAHAN", channel: "HOTLINE",
+		createdAt: created, violation: "FISIK", reviewDue: due(30),
+	})
+	e.report(reportSeed{
+		suffix: "14", status: "PEMERIKSAAN", channel: "HOTLINE",
+		createdAt: created, violation: "FISIK", examDue: due(3),
+	})
+	e.report(reportSeed{
+		suffix: "15", status: "PEMERIKSAAN", channel: "HOTLINE",
+		createdAt: created, violation: "FISIK", examDue: due(-2),
+	})
+}
+
+func TestIntegrationDeadlines(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.seedReports()
+	ctx := context.Background()
+	actor := dashboard.Actor{UserID: env.satgasA, Role: auth.RoleSatgas}
+	filter := monthFilter(2026, time.March)
+
+	// Indikator tenggat bersifat kondisi saat ini, sehingga pengujian memakai
+	// selisih sebelum/sesudah agar tidak terpengaruh data lain di database.
+	before, err := env.svc.Distribution(ctx, actor, filter)
+	if err != nil {
+		t.Fatalf("Distribution awal: %v", err)
+	}
+
+	env.seedDeadlineReports()
+
+	after, err := env.svc.Distribution(ctx, actor, filter)
+	if err != nil {
+		t.Fatalf("Distribution akhir: %v", err)
+	}
+
+	checks := []struct {
+		name      string
+		before    int64
+		after     int64
+		wantDelta int64
+	}{
+		{"penelaahan mendekati", before.Deadlines.Review.Approaching, after.Deadlines.Review.Approaching, 1},
+		{"penelaahan melewati", before.Deadlines.Review.Overdue, after.Deadlines.Review.Overdue, 1},
+		{"pemeriksaan mendekati", before.Deadlines.Exam.Approaching, after.Deadlines.Exam.Approaching, 1},
+		{"pemeriksaan melewati", before.Deadlines.Exam.Overdue, after.Deadlines.Exam.Overdue, 1},
+	}
+	for _, check := range checks {
+		if delta := check.after - check.before; delta != check.wantDelta {
+			t.Errorf("%s: delta = %d, ingin %d", check.name, delta, check.wantDelta)
+		}
+	}
+}
+
+type statusTransition struct {
+	status string
+	at     time.Time
+}
+
+// stageReport membuat laporan dengan riwayat status eksplisit untuk menguji
+// rata-rata lama tahap tanpa bergantung isi database lain.
+func (e *integrationEnv) stageReport(suffix, finalStatus string, createdAt time.Time, transitions []statusTransition) {
+	e.t.Helper()
+	ctx := context.Background()
+	caseNumber := e.prefix + suffix
+
+	var id int64
+	err := e.pool.QueryRow(ctx, `
+		INSERT INTO reports
+			(case_number, pin_hash, channel, status, reporter_is_victim,
+			 chronology, consent_at, created_at, updated_at)
+		VALUES ($1, 'x', 'HOTLINE', $2, TRUE, 'Kronologi uji durasi tahap', now(), $3, $3)
+		RETURNING id`,
+		caseNumber, finalStatus, createdAt,
+	).Scan(&id)
+	if err != nil {
+		e.t.Fatalf("buat laporan durasi %s: %v", caseNumber, err)
+	}
+
+	previous := ""
+	for _, tr := range transitions {
+		var from any
+		if previous != "" {
+			from = previous
+		}
+		if _, err := e.pool.Exec(ctx, `
+			INSERT INTO status_history (report_id, from_status, to_status, changed_at)
+			VALUES ($1, $2, $3, $4)`, id, from, tr.status, tr.at,
+		); err != nil {
+			e.t.Fatalf("buat riwayat durasi: %v", err)
+		}
+		previous = tr.status
+	}
+}
+
+func TestIntegrationStageDuration(t *testing.T) {
+	env := newIntegrationEnv(t)
+	ctx := context.Background()
+
+	day := func(year int, month time.Month, d int) time.Time {
+		return time.Date(year, month, d, 9, 0, 0, 0, deadline.Jakarta)
+	}
+
+	// Laporan 21: lima tahap selesai dengan durasi 2, 10, 20, 2, 6 hari.
+	env.stageReport("21", "SELESAI", day(2001, time.January, 1), []statusTransition{
+		{"DILAPORKAN", day(2001, time.January, 1)},
+		{"PENELAAHAN", day(2001, time.January, 3)},
+		{"PEMERIKSAAN", day(2001, time.January, 13)},
+		{"REKOMENDASI", day(2001, time.February, 2)},
+		{"KEPUTUSAN", day(2001, time.February, 4)},
+		{"SELESAI", day(2001, time.February, 10)},
+	})
+	// Laporan 22: 3 hari di DILAPORKAN, lalu masih di PENELAAHAN (tidak dihitung).
+	env.stageReport("22", "PENELAAHAN", day(2001, time.March, 1), []statusTransition{
+		{"DILAPORKAN", day(2001, time.March, 1)},
+		{"PENELAAHAN", day(2001, time.March, 4)},
+	})
+
+	filter := dashboard.Filter{
+		Kind: dashboard.PeriodYear, Year: 2001,
+		From: day(2001, time.January, 1),
+		To:   day(2002, time.January, 1),
+	}
+	resp, err := env.svc.Distribution(ctx,
+		dashboard.Actor{UserID: env.satgasA, Role: auth.RoleSatgas}, filter)
+	if err != nil {
+		t.Fatalf("Distribution: %v", err)
+	}
+
+	want := map[string]float64{
+		"DILAPORKAN":  2.5,
+		"PENELAAHAN":  10,
+		"PEMERIKSAAN": 20,
+		"REKOMENDASI": 2,
+		"KEPUTUSAN":   6,
+	}
+	for stage, wantDays := range want {
+		got, ok := stageAverage(resp.AverageStageDays, stage)
+		if !ok {
+			t.Errorf("tahap %s tidak ada pada average_stage_days", stage)
+			continue
+		}
+		if diff := got - wantDays; diff > 0.001 || diff < -0.001 {
+			t.Errorf("rata-rata %s = %.2f hari, ingin %.2f", stage, got, wantDays)
+		}
+	}
+	if _, ok := stageAverage(resp.AverageStageDays, "SELESAI"); ok {
+		t.Error("SELESAI tidak boleh muncul: belum ada transisi berikutnya")
+	}
+}
+
+func stageAverage(list []dashboard.StageDuration, stage string) (float64, bool) {
+	for _, item := range list {
+		if item.Stage == stage {
+			return item.AverageDays, true
+		}
+	}
+	return 0, false
 }

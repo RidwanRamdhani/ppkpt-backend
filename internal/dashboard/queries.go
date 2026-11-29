@@ -95,3 +95,53 @@ const ownWorkloadSQL = `
 SELECT count(*)
 FROM reports
 WHERE assigned_to = $1 AND status <> 'SELESAI'`
+
+// deadlineSummarySQL menghitung kasus terbuka yang mendekati atau melewati
+// tenggat (FR-44). Perbandingan memakai tanggal kalender WIB agar konsisten
+// dengan deadline.Evaluate: tenggat yang jatuh hari ini masih "mendekati",
+// bukan "melewati". Indikator bersifat kondisi saat ini, bukan per periode.
+const deadlineSummarySQL = `
+SELECT
+  count(*) FILTER (
+    WHERE status = 'PENELAAHAN' AND review_due_at IS NOT NULL
+      AND (review_due_at AT TIME ZONE 'Asia/Jakarta')::date
+          < (now() AT TIME ZONE 'Asia/Jakarta')::date
+  ) AS review_overdue,
+  count(*) FILTER (
+    WHERE status = 'PENELAAHAN' AND review_due_at IS NOT NULL
+      AND (review_due_at AT TIME ZONE 'Asia/Jakarta')::date
+          >= (now() AT TIME ZONE 'Asia/Jakarta')::date
+      AND (review_due_at AT TIME ZONE 'Asia/Jakarta')::date
+          <= (now() AT TIME ZONE 'Asia/Jakarta')::date + ($1::int)
+  ) AS review_approaching,
+  count(*) FILTER (
+    WHERE status = 'PEMERIKSAAN' AND exam_due_at IS NOT NULL
+      AND (exam_due_at AT TIME ZONE 'Asia/Jakarta')::date
+          < (now() AT TIME ZONE 'Asia/Jakarta')::date
+  ) AS exam_overdue,
+  count(*) FILTER (
+    WHERE status = 'PEMERIKSAAN' AND exam_due_at IS NOT NULL
+      AND (exam_due_at AT TIME ZONE 'Asia/Jakarta')::date
+          >= (now() AT TIME ZONE 'Asia/Jakarta')::date
+      AND (exam_due_at AT TIME ZONE 'Asia/Jakarta')::date
+          <= (now() AT TIME ZONE 'Asia/Jakarta')::date + ($2::int)
+  ) AS exam_approaching
+FROM reports
+WHERE status IN ('PENELAAHAN','PEMERIKSAAN')`
+
+// stageDurationSQL menghitung rata-rata lama tiap tahap (hari) dari
+// status_history untuk kasus yang dibuat pada periode terpilih. Durasi tahap =
+// jarak ke transisi berikutnya; tahap terakhir yang belum berpindah tidak
+// dihitung.
+const stageDurationSQL = `
+SELECT t.to_status,
+       round((avg(EXTRACT(EPOCH FROM (t.next_at - t.changed_at))) / 86400)::numeric, 2)::double precision
+FROM (
+  SELECT sh.report_id, sh.to_status, sh.changed_at,
+         lead(sh.changed_at) OVER (PARTITION BY sh.report_id ORDER BY sh.changed_at, sh.id) AS next_at
+  FROM status_history sh
+  JOIN reports r ON r.id = sh.report_id
+  WHERE r.created_at >= $1 AND r.created_at < $2
+) t
+WHERE t.next_at IS NOT NULL
+GROUP BY t.to_status`

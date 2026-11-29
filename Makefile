@@ -4,6 +4,9 @@ export
 # Perintah Go dapat dioverride: make test GO="C:/Go/bin/go.exe"
 GO ?= go
 
+# Jumlah kasus dummy untuk make seed-cases.
+N ?= 10000
+
 # GNU Make di Windows tidak selalu menemukan sh.exe meski Git/MSYS terpasang,
 # sehingga resep POSIX bisa gagal tanpa pesan. Pilih sh yang tersedia.
 ifeq ($(OS),Windows_NT)
@@ -14,7 +17,7 @@ ifeq ($(OS),Windows_NT)
   endif
 endif
 
-.PHONY: up migrate-up migrate-down run provision seed seed-demo test test-integration test-e2e postman-env postman-run lint vuln
+.PHONY: up migrate-up migrate-down run provision seed seed-demo seed-cases test test-integration test-e2e postman-env postman-run lint vuln
 
 up:
 	docker compose -f deploy/docker-compose.yml --env-file .env up -d db silo mailpit
@@ -40,6 +43,11 @@ seed:
 # Tambah akun demo (Satgas A/B/C, Pejabat A). Ditolak bila APP_ENV=production.
 seed-demo:
 	$(GO) run ./cmd/seed -demo
+
+# Isi kasus dummy dashboard (default 10.000). Contoh: make seed-cases N=1000
+# Hapus dulu data dummy lama: make seed-cases ARGS=-reset-cases
+seed-cases:
+	$(GO) run ./cmd/seed -cases $(N) $(ARGS)
 
 test:
 	$(GO) test ./... -race -cover -count=1

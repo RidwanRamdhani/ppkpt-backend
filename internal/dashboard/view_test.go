@@ -110,6 +110,11 @@ func TestAggregateGuard_DistributionHanyaLabelDanAngka(t *testing.T) {
 		ByFaculty:          []Bucket{{Label: "FRI", Count: 3}},
 		ByReportedCategory: []Bucket{{Label: "MAHASISWA", Count: 3}},
 		BySanctionSeverity: []Bucket{{Label: "SEDANG", Count: 1}},
+		Deadlines: DeadlinesView{
+			Review: DeadlineBreakdown{Approaching: 1, Overdue: 2},
+			Exam:   DeadlineBreakdown{Approaching: 3, Overdue: 0},
+		},
+		AverageStageDays: []StageDuration{{Stage: "PENELAAHAN", AverageDays: 4.25}},
 	}
 
 	keys := marshalKeys(t, resp)
@@ -118,6 +123,8 @@ func TestAggregateGuard_DistributionHanyaLabelDanAngka(t *testing.T) {
 	for _, required := range []string{
 		"by_violation_type", "by_status", "by_channel", "by_faculty",
 		"by_reported_category", "by_sanction_severity",
+		"deadlines", "review", "exam", "approaching", "overdue",
+		"average_stage_days", "stage", "average_days",
 	} {
 		if _, ok := keys[required]; !ok {
 			t.Errorf("respons kehilangan kunci %q", required)

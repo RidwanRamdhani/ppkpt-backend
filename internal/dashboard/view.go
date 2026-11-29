@@ -39,13 +39,38 @@ type SummaryResponse struct {
 // Dimensi multi-nilai memakai COUNT(DISTINCT report_id), sehingga jumlah antar
 // kategori dapat melebihi TotalCases pada periode yang sama.
 type DistributionResponse struct {
-	Period             PeriodView `json:"period"`
-	ByViolationType    []Bucket   `json:"by_violation_type"`
-	ByStatus           []Bucket   `json:"by_status"`
-	ByChannel          []Bucket   `json:"by_channel"`
-	ByFaculty          []Bucket   `json:"by_faculty"`
-	ByReportedCategory []Bucket   `json:"by_reported_category"`
-	BySanctionSeverity []Bucket   `json:"by_sanction_severity"`
+	Period             PeriodView      `json:"period"`
+	ByViolationType    []Bucket        `json:"by_violation_type"`
+	ByStatus           []Bucket        `json:"by_status"`
+	ByChannel          []Bucket        `json:"by_channel"`
+	ByFaculty          []Bucket        `json:"by_faculty"`
+	ByReportedCategory []Bucket        `json:"by_reported_category"`
+	BySanctionSeverity []Bucket        `json:"by_sanction_severity"`
+	Deadlines          DeadlinesView   `json:"deadlines"`
+	AverageStageDays   []StageDuration `json:"average_stage_days"`
+}
+
+// DeadlineBreakdown adalah jumlah kasus terbuka yang mendekati atau melewati
+// tenggat pada satu tahap (FR-44).
+type DeadlineBreakdown struct {
+	Approaching int64 `json:"approaching"`
+	Overdue     int64 `json:"overdue"`
+}
+
+// DeadlinesView merangkum indikator tenggat tahap penelaahan dan pemeriksaan.
+// Indikator menggambarkan kondisi saat ini dan tidak difilter periode, sama
+// seperti penanda tenggat pada daftar kasus.
+type DeadlinesView struct {
+	Review DeadlineBreakdown `json:"review"`
+	Exam   DeadlineBreakdown `json:"exam"`
+}
+
+// StageDuration adalah rata-rata lama satu tahap dalam hari kalender untuk
+// kasus yang dibuat pada periode terpilih. Hanya tahap yang sudah selesai
+// (memiliki transisi berikutnya) yang dihitung.
+type StageDuration struct {
+	Stage       string  `json:"stage"`
+	AverageDays float64 `json:"average_days"`
 }
 
 // WorkloadSelf adalah beban kasus aktif milik pemanggil.
