@@ -17,7 +17,7 @@ ifeq ($(OS),Windows_NT)
   endif
 endif
 
-.PHONY: up migrate-up migrate-down run provision seed seed-demo seed-cases test test-integration test-e2e postman-env postman-run lint vuln
+.PHONY: up migrate-up migrate-down run provision seed seed-demo seed-cases test test-integration test-e2e postman-env postman-run lint vuln security
 
 up:
 	docker compose -f deploy/docker-compose.yml --env-file .env up -d db silo mailpit
@@ -56,7 +56,7 @@ test:
 # -p 1 menjalankan paket satu per satu: tes integrasi berbagi satu database,
 # sehingga paket paralel dapat saling mengganggu hitungan global.
 test-integration:
-	TEST_DATABASE_URL="$(DATABASE_URL)" $(GO) test -p 1 ./internal/audit ./internal/auth ./internal/cases ./internal/dashboard ./internal/decision ./internal/referral ./internal/report ./internal/review ./internal/scenario ./internal/workflow -count=1
+	TEST_DATABASE_URL="$(DATABASE_URL)" $(GO) test -p 1 ./cmd/api ./internal/audit ./internal/auth ./internal/cases ./internal/dashboard ./internal/decision ./internal/referral ./internal/report ./internal/review ./internal/scenario ./internal/workflow -count=1
 
 # Uji end-to-end modul autentikasi terhadap API sungguhan (curl). Butuh database
 # yang sudah dimigrasi; API dijalankan otomatis bila belum berjalan.
@@ -76,3 +76,6 @@ lint:
 
 vuln:
 	govulncheck ./...
+
+# Gerbang keamanan Phase 12 (NFR-11): lint termasuk gosec + pemindaian CVE.
+security: lint vuln

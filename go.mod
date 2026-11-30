@@ -2,6 +2,8 @@ module github.com/RidwanRamdhani/ppkpt-backend
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1

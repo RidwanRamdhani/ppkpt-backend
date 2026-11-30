@@ -1,10 +1,32 @@
+# Konfigurasi golangci-lint v2 untuk PPKPT backend.
+# Fokus Phase 12 (NFR-11): linter standar + gosec (deteksi pola tidak aman,
+# termasuk SQL yang dibangun dari string, kriptografi lemah, dan berkas/temp).
 version: "2"
 
+run:
+  timeout: 5m
+  tests: true
+
 linters:
+  # Linter standar: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
   enable:
-    - govet
-    - errcheck
-    - staticcheck
     - gosec
-    - ineffassign
-    - unused
+    # misspell tidak dipakai: komentar proyek berbahasa Indonesia dan
+    # pemeriksa ejaan Inggris menghasilkan banyak positif palsu.
+  exclusions:
+    rules:
+      # gosec tidak relevan untuk kode uji (kredensial dummy, nilai konstan,
+      # dan tipe palsu sengaja dibuat tidak aman untuk menguji penolakan).
+      - path: _test\.go
+        linters:
+          - gosec
+      # Perintah CLI (provision/seed) sengaja mencetak kredensial awal ke
+      # stdout sekali; bukan kebocoran log aplikasi.
+      - path: cmd/(provision|seed)
+        linters:
+          - gosec
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
