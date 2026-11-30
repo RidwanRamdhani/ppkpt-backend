@@ -65,6 +65,18 @@ func TestSecurityHeaders(t *testing.T) {
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q", got)
 	}
+	// HSTS hanya untuk produksi (NFR-08); di dev jangan dipasang agar browser
+	// lokal tidak memaksa HTTPS.
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("HSTS pada non-produksi = %q, ingin kosong", got)
+	}
+
+	prod := SecurityHeaders(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	rec = httptest.NewRecorder()
+	prod.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := rec.Header().Get("Strict-Transport-Security"); got == "" {
+		t.Error("HSTS tidak dipasang pada mode produksi")
+	}
 }
 
 func TestCSRF_OppositeOriginDitolak(t *testing.T) {
