@@ -354,7 +354,7 @@ func TestProvisioning(t *testing.T) {
 	n := fmt.Sprintf("test_auth_%d_%d", time.Now().UnixNano(), counter.Add(1))
 
 	// Validasi.
-	_, err := e.svc.CreateUser(ctx, CreateUserInput{Name: "", Username: "a", Email: "bukan-email", Role: "ADMIN", Password: "x"})
+	_, err := e.svc.CreateUser(ctx, CreateUserInput{Name: "", Username: "a", Email: "bukan-email", Role: "SUPERADMIN", Password: "x"})
 	ae := appErr(t, err, 422)
 	for _, f := range []string{"name", "username", "email", "role", "password"} {
 		if ae.Fields[f] == "" {

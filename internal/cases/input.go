@@ -25,7 +25,6 @@ type ManualRequest struct {
 	ReporterConfidential bool   `json:"reporter_confidential"`
 	ReceivedAt           string `json:"received_at"`
 	OfficerNote          string `json:"officer_note"`
-	TakeCase             bool   `json:"take_case"`
 }
 
 // ManualInput adalah payload input manual yang sudah divalidasi dan siap
@@ -37,7 +36,6 @@ type ManualInput struct {
 	ReporterConfidential bool
 	ReceivedAt           time.Time
 	OfficerNote          string
-	TakeCase             bool
 }
 
 // validManualChannels adalah kanal yang boleh dipakai input manual. PORTAL
@@ -109,7 +107,6 @@ func (r ManualRequest) Validate(now time.Time) (ManualInput, *httpx.AppError) {
 		ReporterConfidential: r.ReporterConfidential,
 		ReceivedAt:           receivedAt,
 		OfficerNote:          officerNote,
-		TakeCase:             r.TakeCase,
 	}, nil
 }
 

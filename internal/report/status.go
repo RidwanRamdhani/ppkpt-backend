@@ -10,13 +10,15 @@ import (
 // Jangan menambahkan isi laporan, identitas pihak, bukti, atau catatan internal
 // ke struct ini.
 type StatusView struct {
-	CaseNumber      string        `json:"case_number"`
-	Stage           int           `json:"stage"`  // tahap 1..6 (Tabel 4 SDD)
-	Status          string        `json:"status"` // status mesin, mis. PENELAAHAN
-	StatusLabel     string        `json:"status_label"`
-	Deadline        *DeadlineView `json:"deadline,omitempty"`
-	NoteForReporter string        `json:"note_for_reporter,omitempty"`
-	CanComplete     bool          `json:"can_complete"`
+	CaseNumber  string            `json:"case_number"`
+	Stage       int               `json:"stage"` // posisi tahap 1..6 (lihat workflow.Steps)
+	Status      string            `json:"status"`
+	StatusLabel string            `json:"status_label"`
+	Progress    workflow.Progress `json:"progress"`
+	Deadline    *DeadlineView     `json:"deadline,omitempty"`
+
+	NoteForReporter string `json:"note_for_reporter,omitempty"`
+	CanComplete     bool   `json:"can_complete"`
 }
 
 // DeadlineView adalah batas waktu tahap berjalan yang aman ditampilkan.
@@ -25,37 +27,32 @@ type DeadlineView struct {
 	DaysLeft int       `json:"days_left"` // negatif berarti sudah lewat
 }
 
-type statusMeta struct {
-	stage int
-	label string
-}
-
-// statusMetadata memetakan status ke tahap dan label yang dilihat pelapor.
-// Pemetaan mengikuti Tabel 4 SDD (lihat Phase 6.3 panduan).
-var statusMetadata = map[workflow.Status]statusMeta{
-	workflow.Dilaporkan:      {stage: 2, label: "Laporan diterima"},
-	workflow.PerluDilengkapi: {stage: 2, label: "Perlu dilengkapi"},
-	workflow.Penelaahan:      {stage: 3, label: "Penelaahan"},
-	workflow.Pemeriksaan:     {stage: 4, label: "Pemeriksaan"},
-	workflow.Rekomendasi:     {stage: 5, label: "Rekomendasi"},
-	workflow.Keputusan:       {stage: 5, label: "Keputusan"},
-	workflow.Pemantauan:      {stage: 5, label: "Pemantauan"},
-	workflow.Selesai:         {stage: 6, label: "Selesai"},
-}
-
 // PresentStatus membangun respons cek status. Fungsi murni agar mudah diuji dan
 // agar tidak ada jalan bagi data internal untuk ikut terkirim.
-func PresentStatus(r Report, noteForReporter string, now time.Time) StatusView {
-	meta, ok := statusMetadata[r.Status]
-	if !ok {
-		meta = statusMeta{stage: 0, label: "Tidak diketahui"}
+//
+// progress bersifat opsional: bila tidak diberikan, progress dibangun tanpa
+// riwayat status (dipakai pengujian unit). Pemanggil di service selalu
+// mengirimkan progress yang sudah dihitung dari status_history.
+func PresentStatus(r Report, noteForReporter string, now time.Time, progress ...workflow.Progress) StatusView {
+	if !r.Status.Valid() {
+		return StatusView{
+			CaseNumber:  r.CaseNumber,
+			Status:      string(r.Status),
+			StatusLabel: "Tidak diketahui",
+		}
+	}
+
+	prog := workflow.BuildProgress(r.Status, nil, false)
+	if len(progress) > 0 {
+		prog = progress[0]
 	}
 
 	view := StatusView{
 		CaseNumber:  r.CaseNumber,
-		Stage:       meta.stage,
+		Stage:       prog.CurrentStep,
 		Status:      string(r.Status),
-		StatusLabel: meta.label,
+		StatusLabel: workflow.StatusLabel(r.Status),
+		Progress:    prog,
 		CanComplete: r.Status == workflow.PerluDilengkapi,
 	}
 

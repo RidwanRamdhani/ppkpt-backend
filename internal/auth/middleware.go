@@ -106,7 +106,7 @@ func (s *Service) RequirePermission(perm Permission) func(http.Handler) http.Han
 // Protect adalah jalan pintas untuk route fitur: sesi valid, password sudah
 // diganti, dan role memiliki permission.
 //
-//	mux.Handle("POST /api/cases/{id}/take", svc.Protect(auth.PermCaseTake, h))
+//	mux.Handle("POST /api/cases/{id}/assign", svc.Protect(auth.PermCaseAssign, h))
 func (s *Service) Protect(perm Permission, h http.Handler) http.Handler {
 	return s.RequireAuth(s.RequirePermission(perm)(h))
 }

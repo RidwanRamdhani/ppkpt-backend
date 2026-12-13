@@ -32,8 +32,10 @@ func registerCaseRoutes(mux *http.ServeMux, deps Dependencies) {
 		deps.Auth.Protect(auth.PermCaseView, http.HandlerFunc(handler.Detail)))
 	mux.Handle("GET /api/cases/{id}/history",
 		deps.Auth.Protect(auth.PermCaseView, http.HandlerFunc(handler.History)))
-	mux.Handle("POST /api/cases/{id}/take",
-		deps.Auth.Protect(auth.PermCaseTake, http.HandlerFunc(handler.Take)))
+	mux.Handle("POST /api/cases/{id}/assign",
+		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(handler.Assign)))
+	mux.Handle("GET /api/cases/{id}/assignments",
+		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(handler.ListAssignments)))
 	mux.Handle("POST /api/cases/{id}/verification",
 		deps.Auth.Protect(auth.PermCaseVerify, http.HandlerFunc(handler.Verify)))
 	mux.Handle("POST /api/cases/{id}/parties",

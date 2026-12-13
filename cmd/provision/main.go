@@ -103,7 +103,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 }
 
 const usageText = `Pemakaian:
-  provision create -name NAMA -username USERNAME -email EMAIL -role SATGAS|PEJABAT
+  provision create -name NAMA -username USERNAME -email EMAIL -role SATGAS|PEJABAT|ADMIN
   provision deactivate USERNAME_ATAU_EMAIL
   provision reset-password USERNAME_ATAU_EMAIL
   provision reset-2fa --username USERNAME_ATAU_EMAIL
@@ -135,7 +135,7 @@ func parse(args []string, stderr io.Writer) (request, int) {
 		name := fs.String("name", "", "nama lengkap")
 		username := fs.String("username", "", "username")
 		email := fs.String("email", "", "email")
-		role := fs.String("role", "", "SATGAS atau PEJABAT")
+		role := fs.String("role", "", "SATGAS, PEJABAT, atau ADMIN")
 		if err := fs.Parse(rest); err != nil {
 			return request{}, exitUsage
 		}

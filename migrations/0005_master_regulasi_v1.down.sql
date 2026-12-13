@@ -1,0 +1,1 @@
+DROP SCHEMA IF EXISTS ppkpt_master CASCADE;

@@ -17,7 +17,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -286,7 +285,6 @@ func TestIntegrasiInputManual(t *testing.T) {
 		ReferralUnit: "Layanan Psikologi",
 		ReceivedAt:   now.AddDate(0, 0, -1).Format("2006-01-02"),
 		OfficerNote:  "Catatan petugas uji.",
-		TakeCase:     true,
 	}
 
 	result, err := e.svc.CreateManual(ctx, cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas},
@@ -336,8 +334,8 @@ func TestIntegrasiInputManual(t *testing.T) {
 	if enteredBy == nil || *enteredBy != e.satgasA {
 		t.Errorf("entered_by = %v", enteredBy)
 	}
-	if assignedTo == nil || *assignedTo != e.satgasA {
-		t.Errorf("assigned_to = %v, ingin %d (take_case)", assignedTo, e.satgasA)
+	if assignedTo != nil {
+		t.Errorf("assigned_to = %v, ingin NULL (laporan masuk pool belum ditugaskan, R2)", assignedTo)
 	}
 	if receivedAt == nil || receivedAt.In(deadline.Jakarta).Format("2006-01-02") != req.ReceivedAt {
 		t.Errorf("received_at = %v, ingin %s", receivedAt, req.ReceivedAt)
@@ -380,80 +378,168 @@ func TestIntegrasiInputManual(t *testing.T) {
 	}
 }
 
-func TestIntegrasiTakeConcurrent(t *testing.T) {
+func TestIntegrasiAssignDanRiwayat(t *testing.T) {
 	e := newIntegrationEnv(t)
 	ctx := context.Background()
 	reportID := e.report(reportSeed{suffix: "21", status: "DILAPORKAN", violation: "FISIK"})
+	admin := cases.Actor{UserID: e.satgasA, Role: auth.RoleAdmin}
+	reviewDueStr, examDueStr := dueDate(7), dueDate(30)
 
-	actors := []cases.Actor{
-		{UserID: e.satgasA, Role: auth.RoleSatgas},
-		{UserID: e.satgasB, Role: auth.RoleSatgas},
+	result, err := e.svc.Assign(ctx, admin, reportID,
+		cases.AssignInput{
+			UserID: e.satgasB, Note: "beban penelaahan",
+			ReviewDueAt: reviewDueStr, ExamDueAt: examDueStr,
+		}, "203.0.113.9")
+	if err != nil {
+		t.Fatalf("Assign: %v", err)
 	}
-
-	const workers = 20
-	errs := make(chan error, workers)
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			_, err := e.svc.Take(ctx, actors[i%len(actors)], reportID, "203.0.113.9")
-			errs <- err
-		}(i)
-	}
-	wg.Wait()
-	close(errs)
-
-	var success, conflict int
-	for err := range errs {
-		if err == nil {
-			success++
-			continue
-		}
-		appErr := appErrorOf(t, err)
-		if appErr.Status == 409 {
-			conflict++
-		}
-	}
-	if success != 1 || conflict != workers-1 {
-		t.Fatalf("sukses=%d konflik=%d, ingin 1/%d", success, conflict, workers-1)
+	if result.AssignedTo.ID != e.satgasB {
+		t.Errorf("assigned_to = %d, ingin %d", result.AssignedTo.ID, e.satgasB)
 	}
 
 	var assignedTo *int64
-	if err := e.pool.QueryRow(ctx, `SELECT assigned_to FROM reports WHERE id = $1`, reportID).Scan(&assignedTo); err != nil {
+	var reviewDue, examDue time.Time
+	if err := e.pool.QueryRow(ctx,
+		`SELECT assigned_to, review_due_at, exam_due_at FROM reports WHERE id = $1`,
+		reportID).Scan(&assignedTo, &reviewDue, &examDue); err != nil {
 		t.Fatalf("baca PJ: %v", err)
 	}
-	if assignedTo == nil || (*assignedTo != e.satgasA && *assignedTo != e.satgasB) {
-		t.Fatalf("assigned_to = %v", assignedTo)
+	if assignedTo == nil || *assignedTo != e.satgasB {
+		t.Fatalf("assigned_to = %v, ingin %d", assignedTo, e.satgasB)
+	}
+	if reviewDue.In(deadline.Jakarta).Format("2006-01-02") != reviewDueStr ||
+		examDue.In(deadline.Jakarta).Format("2006-01-02") != examDueStr {
+		t.Errorf("tenggat = %v/%v, ingin %s/%s", reviewDue, examDue, reviewDueStr, examDueStr)
+	}
+
+	var assignedBy int64
+	var note string
+	if err := e.pool.QueryRow(ctx, `
+		SELECT assigned_by, COALESCE(note, '')
+		FROM case_assignments WHERE case_id = $1 ORDER BY id DESC LIMIT 1`,
+		reportID).Scan(&assignedBy, &note); err != nil {
+		t.Fatalf("baca riwayat penugasan: %v", err)
+	}
+	if assignedBy != e.satgasA || note != "beban penelaahan" {
+		t.Errorf("riwayat = by %d note %q", assignedBy, note)
+	}
+
+	// Penugasan ulang diizinkan selama kasus belum selesai; tenggat ikut
+	// diperbarui sesuai nilai yang dikirim.
+	newReview := dueDate(10)
+	if _, err := e.svc.Assign(ctx, admin, reportID,
+		cases.AssignInput{
+			UserID: e.satgasA, ReviewDueAt: newReview, ExamDueAt: dueDate(40),
+		}, ""); err != nil {
+		t.Fatalf("Assign ulang: %v", err)
+	}
+	if err := e.pool.QueryRow(ctx,
+		`SELECT review_due_at FROM reports WHERE id = $1`, reportID).Scan(&reviewDue); err != nil {
+		t.Fatalf("baca tenggat baru: %v", err)
+	}
+	if reviewDue.In(deadline.Jakarta).Format("2006-01-02") != newReview {
+		t.Errorf("tenggat penelaahan baru = %v, ingin %s", reviewDue, newReview)
+	}
+	var rows int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM case_assignments WHERE case_id = $1`, reportID).Scan(&rows); err != nil {
+		t.Fatalf("hitung riwayat: %v", err)
+	}
+	if rows != 2 {
+		t.Errorf("riwayat penugasan = %d, ingin 2", rows)
+	}
+
+	list, err := e.svc.ListAssignments(ctx, admin, reportID)
+	if err != nil {
+		t.Fatalf("ListAssignments: %v", err)
+	}
+	if len(list.Items) != 2 || list.Items[0].AssignedTo.ID != e.satgasA {
+		t.Errorf("daftar riwayat tidak sesuai: %+v", list.Items)
 	}
 
 	var audits int
 	if err := e.pool.QueryRow(ctx, `
 		SELECT count(*) FROM audit_logs
-		WHERE action = 'CASE_TAKEN' AND entity = 'report' AND entity_id = $1`, reportID).Scan(&audits); err != nil {
+		WHERE action = 'CASE_ASSIGNED' AND entity = 'report' AND entity_id = $1`,
+		reportID).Scan(&audits); err != nil {
 		t.Fatalf("hitung audit: %v", err)
 	}
-	if audits != 1 {
-		t.Errorf("audit CASE_TAKEN = %d, ingin 1", audits)
+	if audits != 2 {
+		t.Errorf("audit CASE_ASSIGNED = %d, ingin 2", audits)
+	}
+
+	if err := e.pool.QueryRow(ctx, `
+		SELECT count(*) FROM audit_logs
+		WHERE action = 'CASE_DEADLINE_SET' AND entity = 'report' AND entity_id = $1`,
+		reportID).Scan(&audits); err != nil {
+		t.Fatalf("hitung audit tenggat: %v", err)
+	}
+	if audits != 2 {
+		t.Errorf("audit CASE_DEADLINE_SET = %d, ingin 2", audits)
 	}
 }
 
-func TestIntegrasiTakeKonflik(t *testing.T) {
+func TestIntegrasiAssignValidasi(t *testing.T) {
 	e := newIntegrationEnv(t)
 	ctx := context.Background()
-
-	taken := e.report(reportSeed{
-		suffix: "31", status: "DILAPORKAN", assigned: int64Ptr(e.satgasB), violation: "FISIK",
-	})
-	_, err := e.svc.Take(ctx, cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas}, taken, "")
-	appErr := appErrorOf(t, err)
-	if appErr.Status != 409 || appErr.Fields["pj_name"] == "" {
-		t.Fatalf("error = %+v, ingin 409 dengan pj_name", appErr)
-	}
+	admin := cases.Actor{UserID: e.satgasA, Role: auth.RoleAdmin}
+	reviewDue, examDue := dueDate(7), dueDate(30)
 
 	closed := e.report(reportSeed{suffix: "32", status: "SELESAI", violation: "FISIK"})
-	_, err = e.svc.Take(ctx, cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas}, closed, "")
-	appErrStatus(t, err, 409)
+	_, err := e.svc.Assign(ctx, admin, closed, cases.AssignInput{
+		UserID: e.satgasB, ReviewDueAt: reviewDue, ExamDueAt: examDue,
+	}, "")
+	if appErr := appErrorOf(t, err); appErr.Status != 409 {
+		t.Fatalf("assign kasus selesai = %d, ingin 409", appErr.Status)
+	}
+
+	open := e.report(reportSeed{suffix: "33", status: "DILAPORKAN", violation: "FISIK"})
+	_, err = e.svc.Assign(ctx, admin, open, cases.AssignInput{
+		UserID: e.pejabat, ReviewDueAt: reviewDue, ExamDueAt: examDue,
+	}, "")
+	appErr := appErrorOf(t, err)
+	if appErr.Status != 422 || appErr.Fields["user_id"] == "" {
+		t.Fatalf("assign non-Satgas = %+v, ingin 422 dengan field user_id", appErr)
+	}
+
+	// Hanya admin yang boleh menugaskan.
+	_, err = e.svc.Assign(ctx, cases.Actor{UserID: e.satgasB, Role: auth.RoleSatgas},
+		open, cases.AssignInput{
+			UserID: e.satgasB, ReviewDueAt: reviewDue, ExamDueAt: examDue,
+		}, "")
+	if appErr := appErrorOf(t, err); appErr.Status != 403 {
+		t.Fatalf("assign oleh Satgas = %d, ingin 403", appErr.Status)
+	}
+
+	// Tenggat wajib diisi untuk kedua tahap.
+	_, err = e.svc.Assign(ctx, admin, open, cases.AssignInput{UserID: e.satgasB}, "")
+	appErr = appErrorOf(t, err)
+	if appErr.Status != 422 || appErr.Fields["review_due_at"] == "" || appErr.Fields["exam_due_at"] == "" {
+		t.Fatalf("assign tanpa tenggat = %+v, ingin 422 untuk kedua tenggat", appErr)
+	}
+
+	// Tenggat tidak boleh di masa lalu dan formatnya harus YYYY-MM-DD.
+	past := time.Now().In(deadline.Jakarta).AddDate(0, 0, -1).Format("2006-01-02")
+	_, err = e.svc.Assign(ctx, admin, open, cases.AssignInput{
+		UserID: e.satgasB, ReviewDueAt: past, ExamDueAt: examDue,
+	}, "")
+	appErr = appErrorOf(t, err)
+	if appErr.Status != 422 || appErr.Fields["review_due_at"] == "" {
+		t.Fatalf("assign tenggat lampau = %+v, ingin 422 review_due_at", appErr)
+	}
+
+	_, err = e.svc.Assign(ctx, admin, open, cases.AssignInput{
+		UserID: e.satgasB, ReviewDueAt: "20-12-2026", ExamDueAt: examDue,
+	}, "")
+	appErr = appErrorOf(t, err)
+	if appErr.Status != 422 || appErr.Fields["review_due_at"] == "" {
+		t.Fatalf("assign format tenggat salah = %+v, ingin 422 review_due_at", appErr)
+	}
+}
+
+// dueDate mengembalikan tanggal WIB n hari dari sekarang dalam format input.
+func dueDate(days int) string {
+	return time.Now().In(deadline.Jakarta).AddDate(0, 0, days).Format("2006-01-02")
 }
 
 func TestIntegrasiVerifikasi(t *testing.T) {
@@ -461,9 +547,11 @@ func TestIntegrasiVerifikasi(t *testing.T) {
 	ctx := context.Background()
 	satgasA := cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas}
 
-	t.Run("LENGKAP memindahkan ke penelaahan dan memasang tenggat", func(t *testing.T) {
+	t.Run("LENGKAP memindahkan ke penelaahan dan mempertahankan tenggat", func(t *testing.T) {
+		reviewDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 7)
 		reportID := e.report(reportSeed{
 			suffix: "41", status: "DILAPORKAN", assigned: int64Ptr(e.satgasA), violation: "FISIK",
+			reviewDue: &reviewDue,
 		})
 
 		result, err := e.svc.Verify(ctx, satgasA, reportID,
@@ -492,8 +580,10 @@ func TestIntegrasiVerifikasi(t *testing.T) {
 		if status != "PENELAAHAN" || started == nil || due == nil {
 			t.Fatalf("status/tenggat = %q %v %v", status, started, due)
 		}
-		if due.Sub(*started) != 7*24*time.Hour {
-			t.Errorf("tenggat = %v, ingin 7 hari", due.Sub(*started))
+		// Tenggat berasal dari nilai per kasus yang sudah diisi admin, bukan
+		// dihitung ulang saat verifikasi.
+		if due.In(deadline.Jakarta).Format("2006-01-02") != reviewDue.In(deadline.Jakarta).Format("2006-01-02") {
+			t.Errorf("tenggat = %v, ingin %v", due, reviewDue)
 		}
 		if verifyNote != nil {
 			t.Errorf("note_for_reporter = %v, ingin NULL", verifyNote)
@@ -859,9 +949,6 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		}
 		if detail.IsPJ {
 			t.Error("Satgas non-PJ tidak boleh ditandai PJ")
-		}
-		if detail.CanTake {
-			t.Error("kasus sudah punya PJ; can_take harus false")
 		}
 
 		raw, err := json.Marshal(detail)

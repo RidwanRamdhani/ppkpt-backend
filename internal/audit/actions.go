@@ -32,6 +32,8 @@ const (
 	// Intake, verifikasi, dan pihak.
 	ActionCaseCreated          = "CASE_CREATED"
 	ActionCaseTaken            = "CASE_TAKEN"
+	ActionCaseAssigned         = "CASE_ASSIGNED"
+	ActionCaseDeadlineSet      = "CASE_DEADLINE_SET"
 	ActionCaseViewed           = "CASE_VIEWED"
 	ActionVerificationRecorded = "VERIFICATION_RECORDED"
 	ActionPartyAdded           = "PARTY_ADDED"
@@ -61,4 +63,8 @@ const (
 
 	// Keamanan dan akses.
 	ActionForbiddenAccess = "FORBIDDEN_ACCESS"
+
+	// Administrasi (Fase 1 revisi: #8, #9, #16).
+	ActionAuditViewed           = "AUDIT_VIEWED"
+	ActionDeadlineConfigChanged = "DEADLINE_CONFIG_CHANGED"
 )

@@ -254,8 +254,10 @@ func TestIntegrasiAlurPenelaahanDanPemeriksaan(t *testing.T) {
 	actorA := actorSatgas(e.satgasA)
 	actorB := actorSatgas(e.satgasB)
 
+	examDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 30)
 	reportID, partyID := e.report(reportSeed{
 		suffix: "01", status: "PENELAAHAN", assigned: &e.satgasA,
+		examDue: &examDue,
 	})
 
 	// Bukan PJ tidak boleh menulis.

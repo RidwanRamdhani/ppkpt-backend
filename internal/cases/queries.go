@@ -276,13 +276,13 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 	if err != nil {
 		return nil, err
 	}
+	detail.Progress = buildProgress(row.Status, detail.StatusHistory, len(detail.Verifications) > 0)
 
 	isPJ := access.assignedTo != nil && *access.assignedTo == userID
 	if row.ReporterConfidential && !isPJ {
 		maskReporter(detail.Reporter)
 	}
 	detail.IsPJ = isPJ
-	detail.CanTake = access.assignedTo == nil && access.status != string(workflow.Selesai)
 	detail.CanVerify = isPJ && access.status == string(workflow.Dilaporkan)
 	detail.CanReview = isPJ && access.status == string(workflow.Penelaahan)
 	detail.CanExamine = isPJ && access.status == string(workflow.Pemeriksaan)
@@ -329,6 +329,7 @@ SELECT r.id, r.case_number, r.channel, r.status,
            JOIN violation_types vt ON vt.id = rvt.violation_type_id
            WHERE rvt.report_id = r.id
        ), '{}'::text[]) AS violation_types,
+       EXISTS (SELECT 1 FROM verifications v WHERE v.report_id = r.id) AS verified,
        c.result, c.submission_status, c.summary, c.submitted_at
 FROM reports r
 LEFT JOIN users u ON u.id = r.assigned_to
@@ -345,6 +346,7 @@ func (s *Service) loadOfficialDetail(ctx context.Context, reportID int64) (*Offi
 		summary        *string
 		submittedAt    *time.Time
 		violationTypes []string
+		verified       bool
 	)
 	err := s.pool.QueryRow(ctx, officialDetailSQL, reportID).Scan(
 		&detail.ID,
@@ -355,6 +357,7 @@ func (s *Service) loadOfficialDetail(ctx context.Context, reportID int64) (*Offi
 		&assignedName,
 		&detail.CreatedAt,
 		&violationTypes,
+		&verified,
 		&result,
 		&status,
 		&summary,
@@ -374,6 +377,11 @@ func (s *Service) loadOfficialDetail(ctx context.Context, reportID int64) (*Offi
 		detail.Conclusion.Summary = *summary
 	}
 	detail.CanReview = readyToReview(detail.Status, detail.Conclusion)
+	history, err := s.loadStatusHistory(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	detail.Progress = buildProgress(detail.Status, history, verified)
 	return &detail, nil
 }
 
@@ -950,4 +958,14 @@ func nonNilStrings(in []string) []string {
 		return []string{}
 	}
 	return in
+}
+
+// buildProgress menurunkan progress bar dari status saat ini, riwayat status,
+// dan apakah verifikasi sudah dicatat.
+func buildProgress(status string, history []StatusHistoryView, verified bool) workflow.Progress {
+	visited := make(map[workflow.Status]bool, len(history))
+	for _, item := range history {
+		visited[workflow.Status(item.ToStatus)] = true
+	}
+	return workflow.BuildProgress(workflow.Status(status), visited, verified)
 }

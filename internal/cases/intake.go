@@ -198,8 +198,7 @@ func (s *Service) insertManual(
 			EntityID:  &id,
 			IP:        ip,
 			Detail: map[string]any{
-				"channel":   input.Channel,
-				"take_case": input.TakeCase,
+				"channel": input.Channel,
 			},
 		})
 	})
@@ -225,11 +224,6 @@ func insertManualReport(
 	input ManualInput,
 	caseNumber, pinHash, additional string,
 ) (int64, error) {
-	var assignedTo any
-	if input.TakeCase {
-		assignedTo = userID
-	}
-
 	var id int64
 	err := tx.QueryRow(ctx, insertManualReportSQL,
 		caseNumber,
@@ -244,7 +238,7 @@ func insertManualReport(
 		nullIfEmpty(input.Submission.ReportedTo),
 		nullIfEmpty(input.Submission.EffortsMade),
 		nullIfEmpty(input.Submission.Expectation),
-		assignedTo,
+		nil, // assigned_to: laporan masuk pool belum ditugaskan; admin yang menugaskan (R2)
 		userID,
 		input.ReceivedAt,
 	).Scan(&id)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/referral"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/review"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
 )
 
 // Assignee adalah petugas Satgas yang menjadi penanggung jawab kasus. Hanya
@@ -217,9 +218,9 @@ type SatgasDetail struct {
 	Decision              *DecisionDetail         `json:"decision"`
 	Deliveries            []DeliveryView          `json:"deliveries"`
 	StatusHistory         []StatusHistoryView     `json:"status_history"`
+	Progress              workflow.Progress       `json:"progress"`
 	Conclusion            *ConclusionSummary      `json:"conclusion"`
 	IsPJ                  bool                    `json:"is_pj"`
-	CanTake               bool                    `json:"can_take"`
 	CanVerify             bool                    `json:"can_verify"`
 	CanReview             bool                    `json:"can_review"`
 	CanExamine            bool                    `json:"can_examine"`
@@ -244,6 +245,7 @@ type OfficialDetail struct {
 	CanReview      bool               `json:"can_review"`
 	CreatedAt      time.Time          `json:"created_at"`
 	ViolationTypes []string           `json:"violation_types"`
+	Progress       workflow.Progress  `json:"progress"`
 }
 
 // maskedReporterName adalah nilai pengganti nama pelapor pada kasus rahasia.
