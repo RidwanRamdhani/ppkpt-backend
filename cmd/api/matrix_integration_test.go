@@ -62,11 +62,12 @@ type matrixRoute struct {
 
 func matrixRoutes() []matrixRoute {
 	return []matrixRoute{
-		{http.MethodGet, "/api/cases", auth.PermCaseList},
+		{http.MethodGet, "/api/cases?assigned=none", auth.PermCaseList},
 		{http.MethodPost, "/api/cases", auth.PermManualReportCreate},
 		{http.MethodGet, "/api/cases/999999999", auth.PermCaseView},
 		{http.MethodGet, "/api/cases/999999999/history", auth.PermCaseView},
-		{http.MethodPost, "/api/cases/999999999/take", auth.PermCaseTake},
+		{http.MethodPost, "/api/cases/999999999/assign", auth.PermCaseAssign},
+		{http.MethodGet, "/api/cases/999999999/assignments", auth.PermCaseAssign},
 		{http.MethodPost, "/api/cases/999999999/verification", auth.PermCaseVerify},
 		{http.MethodPost, "/api/cases/999999999/parties", auth.PermPartyWrite},
 		{http.MethodPut, "/api/cases/999999999/parties/1", auth.PermPartyWrite},
@@ -89,6 +90,14 @@ func matrixRoutes() []matrixRoute {
 		{http.MethodGet, "/api/dashboard/summary", auth.PermDashboardView},
 		{http.MethodGet, "/api/dashboard/distribution", auth.PermDashboardView},
 		{http.MethodGet, "/api/dashboard/workload", auth.PermDashboardWorkload},
+		{http.MethodGet, "/api/admin/audit-logs", auth.PermAuditView},
+		{http.MethodGet, "/api/admin/audit-logs/actions", auth.PermAuditView},
+		{http.MethodGet, "/api/admin/users", auth.PermUserList},
+		{http.MethodGet, "/api/master/regulations", auth.PermMasterView},
+		{http.MethodGet, "/api/master/violations", auth.PermMasterView},
+		{http.MethodGet, "/api/master/factors", auth.PermMasterView},
+		{http.MethodGet, "/api/master/sanctions", auth.PermMasterView},
+		{http.MethodGet, "/api/master/followups", auth.PermMasterView},
 	}
 }
 
@@ -156,11 +165,13 @@ func TestIntegrasiMatriksHakAkses(t *testing.T) {
 
 	satgasID, satgasToken := matrixLoginAs(t, ctx, authSvc, auth.RoleSatgas)
 	pejabatID, pejabatToken := matrixLoginAs(t, ctx, authSvc, auth.RolePejabat)
+	_, adminToken := matrixLoginAs(t, ctx, authSvc, auth.RoleAdmin)
 
 	subjects := []matrixSubject{
 		{name: "tanpa sesi"},
 		{name: auth.RoleSatgas, token: satgasToken},
 		{name: auth.RolePejabat, token: pejabatToken},
+		{name: auth.RoleAdmin, token: adminToken},
 	}
 
 	for _, route := range matrixRoutes() {

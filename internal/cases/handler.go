@@ -32,7 +32,8 @@ type Backend interface {
 	Detail(ctx context.Context, actor Actor, reportID int64, ip string) (any, error)
 	History(ctx context.Context, actor Actor, reportID int64) (HistoryResponse, error)
 	CreateManual(ctx context.Context, actor Actor, req ManualRequest, files []*multipart.FileHeader, ip string) (CreateResult, error)
-	Take(ctx context.Context, actor Actor, reportID int64, ip string) (TakeResult, error)
+	Assign(ctx context.Context, actor Actor, reportID int64, input AssignInput, ip string) (AssignResult, error)
+	ListAssignments(ctx context.Context, actor Actor, reportID int64) (AssignmentList, error)
 	Verify(ctx context.Context, actor Actor, reportID int64, req VerificationRequest, ip string) (VerificationResult, error)
 	AddParty(ctx context.Context, actor Actor, reportID int64, input PartyInput, ip string) (PartyView, error)
 	UpdateParty(ctx context.Context, actor Actor, reportID, partyID int64, input PartyUpdate, ip string) (PartyView, error)
@@ -152,26 +153,6 @@ func (h *Handler) CreateManual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, result)
-}
-
-// Take menangani POST /api/cases/{id}/take.
-func (h *Handler) Take(w http.ResponseWriter, r *http.Request) {
-	actor, ok := actorFrom(r)
-	if !ok {
-		httpx.WriteError(w, httpx.ErrUnauthorized())
-		return
-	}
-	reportID, ok := pathReportID(w, r)
-	if !ok {
-		return
-	}
-
-	result, err := h.backend.Take(r.Context(), actor, reportID, clientIP(r))
-	if err != nil {
-		h.writeServiceError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, result)
 }
 
 // Verify menangani POST /api/cases/{id}/verification.

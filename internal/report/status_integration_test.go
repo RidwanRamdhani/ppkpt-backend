@@ -110,8 +110,11 @@ func TestIntegrasiCekStatus(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if view.Stage != 2 || view.Status != "DILAPORKAN" {
+	if view.Stage != 1 || view.Status != "DILAPORKAN" {
 		t.Errorf("view = %+v", view)
+	}
+	if view.Progress.TotalStep != 6 || view.Progress.Steps[0].State != "active" {
+		t.Errorf("progress awal tidak sesuai: %+v", view.Progress)
 	}
 	if view.Deadline != nil || view.NoteForReporter != "" {
 		t.Errorf("data internal/belum relevan muncul: %+v", view)

@@ -23,7 +23,8 @@ func statusReport(status workflow.Status, reviewDue, examDue *time.Time) report.
 	}
 }
 
-// TestPresentStatusStages memeriksa pemetaan tahap 1..6 sesuai Tabel 4 SDD.
+// TestPresentStatusStages memeriksa pemetaan tahap 1..6 (revisi #22/R4:
+// Keputusan adalah tahap final).
 func TestPresentStatusStages(t *testing.T) {
 	now := time.Date(2026, 11, 21, 10, 0, 0, 0, wib())
 	cases := []struct {
@@ -31,13 +32,13 @@ func TestPresentStatusStages(t *testing.T) {
 		stage  int
 		label  string
 	}{
-		{workflow.Dilaporkan, 2, "Laporan diterima"},
-		{workflow.PerluDilengkapi, 2, "Perlu dilengkapi"},
+		{workflow.Dilaporkan, 1, "Laporan diterima"},
+		{workflow.PerluDilengkapi, 1, "Perlu dilengkapi"},
 		{workflow.Penelaahan, 3, "Penelaahan"},
 		{workflow.Pemeriksaan, 4, "Pemeriksaan"},
 		{workflow.Rekomendasi, 5, "Rekomendasi"},
-		{workflow.Keputusan, 5, "Keputusan"},
-		{workflow.Pemantauan, 5, "Pemantauan"},
+		{workflow.Keputusan, 6, "Keputusan ditetapkan"},
+		{workflow.Pemantauan, 6, "Pemantauan"},
 		{workflow.Selesai, 6, "Selesai"},
 	}
 
@@ -124,7 +125,7 @@ func TestPresentStatusJSONWhitelist(t *testing.T) {
 
 	allowed := map[string]bool{
 		"case_number": true, "stage": true, "status": true, "status_label": true,
-		"deadline": true, "note_for_reporter": true, "can_complete": true,
+		"progress": true, "deadline": true, "note_for_reporter": true, "can_complete": true,
 	}
 	for key := range decoded {
 		if !allowed[key] {

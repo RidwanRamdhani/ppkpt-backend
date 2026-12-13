@@ -29,8 +29,9 @@ type fakeBackend struct {
 	createReq   ManualRequest
 	createFiles int
 	createErr   error
-	takeID      int64
-	takeErr     error
+	assignID    int64
+	assignInput AssignInput
+	assignErr   error
 	verifyID    int64
 	verifyReq   VerificationRequest
 	verifyErr   error
@@ -74,12 +75,21 @@ func (f *fakeBackend) CreateManual(_ context.Context, _ Actor, req ManualRequest
 	return CreateResult{CaseNumber: "12345678", PIN: "123456"}, nil
 }
 
-func (f *fakeBackend) Take(_ context.Context, _ Actor, reportID int64, _ string) (TakeResult, error) {
-	f.takeID = reportID
-	if f.takeErr != nil {
-		return TakeResult{}, f.takeErr
+func (f *fakeBackend) Assign(_ context.Context, _ Actor, reportID int64, input AssignInput, _ string) (AssignResult, error) {
+	f.assignID = reportID
+	f.assignInput = input
+	if f.assignErr != nil {
+		return AssignResult{}, f.assignErr
 	}
-	return TakeResult{AssignedTo: Assignee{ID: 7, Name: "Satgas Uji"}}, nil
+	return AssignResult{AssignedTo: Assignee{ID: input.UserID, Name: "Satgas Uji"}}, nil
+}
+
+func (f *fakeBackend) ListAssignments(_ context.Context, _ Actor, reportID int64) (AssignmentList, error) {
+	f.assignID = reportID
+	if f.assignErr != nil {
+		return AssignmentList{}, f.assignErr
+	}
+	return AssignmentList{Items: []AssignmentView{}}, nil
 }
 
 func (f *fakeBackend) Verify(_ context.Context, _ Actor, reportID int64, req VerificationRequest, _ string) (VerificationResult, error) {
@@ -347,31 +357,31 @@ func TestHandlerCreateManualMenolakFieldTakDikenal(t *testing.T) {
 	}
 }
 
-func TestHandlerTake(t *testing.T) {
+func TestHandlerAssign(t *testing.T) {
 	backend := &fakeBackend{}
 	h := newTestHandler(backend)
-	req := authenticatedRequest(http.MethodPost, "/api/cases/12/take")
+	req := authenticatedJSONRequest(http.MethodPost, "/api/cases/12/assign", `{"user_id":9,"note":"tugas","review_due_at":"2026-12-20","exam_due_at":"2026-12-31"}`)
 	req.SetPathValue("id", "12")
 	rec := httptest.NewRecorder()
 
-	h.Take(rec, req)
+	h.Assign(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s), ingin 200", rec.Code, rec.Body.String())
 	}
-	if backend.takeID != 12 {
-		t.Fatalf("id = %d, ingin 12", backend.takeID)
+	if backend.assignID != 12 || backend.assignInput.UserID != 9 {
+		t.Fatalf("assign id=%d user=%d, ingin 12/9", backend.assignID, backend.assignInput.UserID)
 	}
 }
 
-func TestHandlerTakeKonflik(t *testing.T) {
-	backend := &fakeBackend{takeErr: httpx.ErrConflict("Kasus sudah diambil oleh petugas lain.")}
+func TestHandlerAssignKonflik(t *testing.T) {
+	backend := &fakeBackend{assignErr: httpx.ErrConflict("Kasus sudah selesai dan tidak dapat ditugaskan.")}
 	h := newTestHandler(backend)
-	req := authenticatedRequest(http.MethodPost, "/api/cases/12/take")
+	req := authenticatedJSONRequest(http.MethodPost, "/api/cases/12/assign", `{"user_id":9}`)
 	req.SetPathValue("id", "12")
 	rec := httptest.NewRecorder()
 
-	h.Take(rec, req)
+	h.Assign(rec, req)
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d (%s), ingin 409", rec.Code, rec.Body.String())

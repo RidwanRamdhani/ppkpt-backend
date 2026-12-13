@@ -19,14 +19,19 @@ import (
 )
 
 // Role pengguna petugas. Pelapor tidak memiliki akun.
+//
+// RoleAdmin adalah role baru Fase 1 revisi (#8): pengelola penugasan kasus,
+// approver BAP (#14), dan pengelola konfigurasi tenggat (#16) serta pembaca
+// audit log (#9). Admin tidak menggantikan Satgas/Pejabat dalam alur kasus.
 const (
 	RoleSatgas  = "SATGAS"
 	RolePejabat = "PEJABAT"
+	RoleAdmin   = "ADMIN"
 )
 
 // IsValidRole melaporkan apakah role dikenal sistem.
 func IsValidRole(role string) bool {
-	return role == RoleSatgas || role == RolePejabat
+	return role == RoleSatgas || role == RolePejabat || role == RoleAdmin
 }
 
 const (

@@ -5,9 +5,9 @@ package workflow_test
 //
 //	TEST_DATABASE_URL=postgres://ppkpt_app:secret@localhost:5432/ppkpt?sslmode=disable go test ./internal/workflow
 //
-// Tujuannya memastikan SQL transisi benar-benar diterima PostgreSQL: kolom
-// tenggat terisi dengan interval yang tepat, status_history bertambah, audit
-// tercatat, dan perubahan bersamaan ditolak 409.
+// Tujuannya memastikan SQL transisi benar-benar diterima PostgreSQL: tenggat
+// per kasus tidak berubah, status_history bertambah, audit tercatat, dan
+// perubahan bersamaan ditolak 409.
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
@@ -43,13 +44,19 @@ func TestIntegrasiTransition(t *testing.T) {
 		t.Fatalf("ping: %v", err)
 	}
 
-	// Laporan uji minimal; kanal non-PORTAL agar consent tidak wajib.
+	// Laporan uji minimal; kanal non-PORTAL agar consent tidak wajib. Tenggat
+	// diisi eksplisit seperti hasil penugasan admin dan harus tidak berubah
+	// saat transisi status.
 	caseNumber := fmt.Sprintf("WF%06d", time.Now().UnixNano()%1_000_000)
+	reviewDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 7)
+	examDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 30)
 	var reportID int64
 	err = pool.QueryRow(ctx, `
-		INSERT INTO reports (case_number, pin_hash, channel, status, reporter_is_victim, chronology)
-		VALUES ($1, 'x', 'HOTLINE', 'DILAPORKAN', TRUE, 'uji workflow')
-		RETURNING id`, caseNumber).Scan(&reportID)
+		INSERT INTO reports
+			(case_number, pin_hash, channel, status, reporter_is_victim, chronology,
+			 review_due_at, exam_due_at)
+		VALUES ($1, 'x', 'HOTLINE', 'DILAPORKAN', TRUE, 'uji workflow', $2, $3)
+		RETURNING id`, caseNumber, reviewDue, examDue).Scan(&reportID)
 	if err != nil {
 		t.Fatalf("insert laporan uji: %v", err)
 	}
@@ -69,13 +76,13 @@ func TestIntegrasiTransition(t *testing.T) {
 	}
 
 	var status string
-	var reviewFilled bool
-	var dueMatches bool
+	var reviewFilled, dueMatches, examIntact bool
 	err = pool.QueryRow(ctx, `
 		SELECT status,
 		       review_started_at IS NOT NULL,
-		       review_due_at = review_started_at + interval '7 days'
-		FROM reports WHERE id = $1`, reportID).Scan(&status, &reviewFilled, &dueMatches)
+		       review_due_at = $2,
+		       exam_due_at = $3
+		FROM reports WHERE id = $1`, reportID, reviewDue, examDue).Scan(&status, &reviewFilled, &dueMatches, &examIntact)
 	if err != nil {
 		t.Fatalf("baca laporan: %v", err)
 	}
@@ -86,7 +93,10 @@ func TestIntegrasiTransition(t *testing.T) {
 		t.Error("review_started_at tidak terisi")
 	}
 	if !dueMatches {
-		t.Error("review_due_at bukan review_started_at + 7 hari")
+		t.Error("review_due_at berubah, ingin tetap sesuai nilai per kasus")
+	}
+	if !examIntact {
+		t.Error("exam_due_at berubah saat masuk penelaahan")
 	}
 
 	var historyCount int
@@ -130,18 +140,19 @@ func TestIntegrasiTransition(t *testing.T) {
 		}
 	}
 
-	// Tahap pemeriksaan: only exam_* yang diisi, tenggat penelaahan tetap.
+	// Tahap pemeriksaan: waktu mulai diisi, tetapi tenggat per kasus tidak
+	// berubah saat berpindah tahap.
 	transition(workflow.Penelaahan, workflow.Pemeriksaan)
-	var examDue, reviewIntact bool
+	var examMatches, reviewIntact bool
 	err = pool.QueryRow(ctx, `
-		SELECT exam_due_at = exam_started_at + interval '30 days',
-		       review_due_at = review_started_at + interval '7 days'
-		FROM reports WHERE id = $1`, reportID).Scan(&examDue, &reviewIntact)
+		SELECT exam_due_at = $2,
+		       review_due_at = $3
+		FROM reports WHERE id = $1`, reportID, examDue, reviewDue).Scan(&examMatches, &reviewIntact)
 	if err != nil {
 		t.Fatalf("baca tenggat pemeriksaan: %v", err)
 	}
-	if !examDue {
-		t.Error("exam_due_at bukan exam_started_at + 30 hari")
+	if !examMatches {
+		t.Error("exam_due_at berubah, ingin tetap sesuai nilai per kasus")
 	}
 	if !reviewIntact {
 		t.Error("tenggat penelaahan berubah saat masuk pemeriksaan")

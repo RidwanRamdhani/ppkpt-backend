@@ -158,25 +158,36 @@ func TestOptionsDefaults(t *testing.T) {
 
 // Matriks hak akses harus sama dengan Lampiran 9.2 SDD.
 func TestPermissionMatrix(t *testing.T) {
-	satgasOnly := []Permission{PermManualReportCreate, PermCaseTake, PermCaseVerify, PermPartyWrite, PermCaseReview, PermCaseExamine,
+	satgasOnly := []Permission{PermManualReportCreate, PermCaseVerify, PermPartyWrite, PermCaseReview, PermCaseExamine,
 		PermCaseCondition, PermCaseReferral, PermCaseRecovery, PermConclusionWrite, PermConclusionSubmit,
 		PermDeliveryRecord, PermCaseClose}
 	pejabatOnly := []Permission{PermDecisionView, PermDecisionRecord, PermDecisionHistory}
 	both := []Permission{PermCaseList, PermCaseView, PermEvidenceDownload, PermDashboardView}
 
 	for _, p := range satgasOnly {
-		if !Allowed(RoleSatgas, p) || Allowed(RolePejabat, p) {
+		if !Allowed(RoleSatgas, p) || Allowed(RolePejabat, p) || Allowed(RoleAdmin, p) {
 			t.Errorf("%s harus khusus Satgas", p)
 		}
 	}
 	for _, p := range pejabatOnly {
-		if Allowed(RoleSatgas, p) || !Allowed(RolePejabat, p) {
+		if Allowed(RoleSatgas, p) || !Allowed(RolePejabat, p) || Allowed(RoleAdmin, p) {
 			t.Errorf("%s harus khusus Pejabat", p)
 		}
 	}
 	for _, p := range both {
 		if !Allowed(RoleSatgas, p) || !Allowed(RolePejabat, p) {
 			t.Errorf("%s harus untuk Satgas dan Pejabat", p)
+		}
+	}
+	adminOnly := []Permission{PermCaseAssign, PermAuditView, PermUserList}
+	for _, p := range adminOnly {
+		if !Allowed(RoleAdmin, p) || Allowed(RoleSatgas, p) || Allowed(RolePejabat, p) {
+			t.Errorf("%s harus khusus Admin", p)
+		}
+	}
+	for _, p := range []Permission{PermCaseList, PermMasterView} {
+		if !Allowed(RoleAdmin, p) {
+			t.Errorf("%s harus diizinkan untuk Admin", p)
 		}
 	}
 	if Allowed(RoleSatgas, Permission("tidak.ada")) || Allowed("PELAPOR", PermCaseList) || Allowed("", PermCaseList) {

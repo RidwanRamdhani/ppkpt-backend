@@ -38,6 +38,7 @@ type historyAction struct {
 // kasus. STATUS_CHANGED sengaja tidak ada karena sudah diwakili status_history.
 var actionHistoryWhitelist = []string{
 	audit.ActionCaseTaken,
+	audit.ActionCaseAssigned,
 	audit.ActionPartyAdded,
 	audit.ActionPartyUpdated,
 	audit.ActionVerificationRecorded,
@@ -61,6 +62,7 @@ var actionHistoryWhitelist = []string{
 // dipetakan ditampilkan apa adanya agar riwayat tidak pernah kosong.
 var actionTitles = map[string]string{
 	audit.ActionCaseTaken:            "Kasus diambil",
+	audit.ActionCaseAssigned:         "Kasus ditugaskan",
 	audit.ActionPartyAdded:           "Pihak ditambahkan",
 	audit.ActionPartyUpdated:         "Data pihak diperbarui",
 	audit.ActionVerificationRecorded: "Verifikasi dicatat",

@@ -24,23 +24,21 @@ type Auditor interface {
 	Log(ctx context.Context, q audit.DBTX, e audit.Event) error
 }
 
-// Options mengatur tenggat yang dipasang otomatis saat status berpindah.
-// Nilai <= 0 diganti dengan default (7 hari penelaahan, 30 hari pemeriksaan).
+// Options dipertahankan untuk kompatibilitas pemanggil. Sejak revisi terbaru
+// tenggat TIDAK dipasang saat transisi status: admin mengisi tenggat per kasus
+// saat menugaskan (POST /api/cases/{id}/assign) dan nilainya disimpan sebagai
+// snapshot.
+//
+// Field ReviewDueDays/ExamDueDays kini tidak dipakai; tidak ada lagi durasi
+// default global.
 type Options struct {
 	ReviewDueDays int
 	ExamDueDays   int
 }
 
-const (
-	defaultReviewDueDays = 7
-	defaultExamDueDays   = 30
-)
-
 // Service menjalankan transisi status beserta efek sampingnya.
 type Service struct {
-	auditor       Auditor
-	reviewDueDays int
-	examDueDays   int
+	auditor Auditor
 }
 
 // NewService membuat state machine. auditor boleh nil (memakai audit.Service
@@ -50,41 +48,25 @@ func NewService(auditor Auditor, opts Options) *Service {
 	if auditor == nil {
 		auditor = audit.NewService()
 	}
-	if opts.ReviewDueDays <= 0 {
-		opts.ReviewDueDays = defaultReviewDueDays
-	}
-	if opts.ExamDueDays <= 0 {
-		opts.ExamDueDays = defaultExamDueDays
-	}
-	return &Service{
-		auditor:       auditor,
-		reviewDueDays: opts.ReviewDueDays,
-		examDueDays:   opts.ExamDueDays,
-	}
+	_ = opts // tenggat tidak lagi dipasang di sini (R7)
+	return &Service{auditor: auditor}
 }
 
 // updateStatus membangun pernyataan UPDATE yang memindahkan status sekaligus
-// memasang tenggat sesuai tahap baru. Tenggat memakai jam database dan hari
-// kalender (keputusan #6), sehingga tidak bergantung pada jam server aplikasi.
+// mencatat waktu mulai tahap. Tenggat (review_due_at/exam_due_at) sengaja tidak
+// disentuh: nilainya diisi admin saat kasus ditugaskan.
 //
-// Kolom tenggat hanya diisi saat memasuki tahapnya; nilai lama tidak pernah
-// ditimpa pada transisi lain. Klausa dibangun dari daftar tetap (bukan input
-// pengguna), jadi tidak ada risiko injeksi SQL.
+// Klausa dibangun dari daftar tetap (bukan input pengguna), jadi tidak ada
+// risiko injeksi SQL.
 func (s *Service) updateStatus(reportID int64, from, to Status) (string, []any) {
 	args := []any{reportID, string(from), string(to)}
 	set := []string{"status = $3", "updated_at = now()"}
 
 	switch to {
 	case Penelaahan:
-		set = append(set,
-			"review_started_at = now()",
-			"review_due_at = now() + make_interval(days => $4)")
-		args = append(args, s.reviewDueDays)
+		set = append(set, "review_started_at = now()")
 	case Pemeriksaan:
-		set = append(set,
-			"exam_started_at = now()",
-			"exam_due_at = now() + make_interval(days => $4)")
-		args = append(args, s.examDueDays)
+		set = append(set, "exam_started_at = now()")
 	case Selesai:
 		set = append(set, "closed_at = now()")
 	}

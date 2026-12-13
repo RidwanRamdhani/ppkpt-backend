@@ -108,10 +108,15 @@ func NewService(
 // berlaku untuk Satgas karena daftar tindakan segera bersifat operasional
 // (keputusan D8).
 func (s *Service) List(ctx context.Context, actor Actor, f Filter) (ListPage, error) {
-	if actor.Role != auth.RoleSatgas && actor.Role != auth.RolePejabat {
+	if actor.Role != auth.RoleSatgas && actor.Role != auth.RolePejabat && actor.Role != auth.RoleAdmin {
 		return ListPage{}, httpx.ErrForbidden()
 	}
 	if f.NeedsAction && actor.Role != auth.RoleSatgas {
+		return ListPage{}, httpx.ErrForbidden()
+	}
+	// Admin hanya memakai daftar untuk melihat kasus yang belum ditugaskan;
+	// proyeksinya sama dengan Satgas dan tidak memuat data pelapor/pihak.
+	if actor.Role == auth.RoleAdmin && f.Assigned != "none" {
 		return ListPage{}, httpx.ErrForbidden()
 	}
 	if f.Page < 1 {

@@ -67,7 +67,7 @@ func TestPlan_AkunAwalDariEnv(t *testing.T) {
 
 func TestPlan_Demo(t *testing.T) {
 	a, err := plan(env(nil), true)
-	if err != nil || len(a) != 4 {
+	if err != nil || len(a) != 5 {
 		t.Fatalf("plan demo = %d, %v", len(a), err)
 	}
 	for _, x := range a {
@@ -98,17 +98,17 @@ func TestSeed_IdempotenDanMelaporkanGalat(t *testing.T) {
 	if !strings.Contains(out.String(), "Dilewati (sudah ada): satgas.a") {
 		t.Fatalf("akun yang ada harus dilewati: %s", out.String())
 	}
-	if len(f.created) != 2 { // satgas.b dan pejabat.a tetap dibuat walau satgas.c gagal
-		t.Fatalf("dibuat %d akun, mau 2", len(f.created))
+	if len(f.created) != 3 { // satgas.b, pejabat.a, dan admin.a tetap dibuat walau satgas.c gagal
+		t.Fatalf("dibuat %d akun, mau 3", len(f.created))
 	}
 	if !strings.Contains(errb.String(), "password: lemah") {
 		t.Fatalf("detail field harus tampil: %s", errb.String())
 	}
 
 	// Dijalankan ulang tanpa galat buatan: semua sudah ada -> sukses.
-	f2 := &fakeCreator{existing: map[string]bool{"satgas.a": true, "satgas.b": true, "satgas.c": true, "pejabat.a": true}}
+	f2 := &fakeCreator{existing: map[string]bool{"satgas.a": true, "satgas.b": true, "satgas.c": true, "pejabat.a": true, "admin.a": true}}
 	out.Reset()
-	if code := seed(context.Background(), f2, accts, &out, &errb); code != exitOK || strings.Count(out.String(), "Dilewati") != 4 {
+	if code := seed(context.Background(), f2, accts, &out, &errb); code != exitOK || strings.Count(out.String(), "Dilewati") != 5 {
 		t.Fatalf("seed ulang: %d %s", code, out.String())
 	}
 }

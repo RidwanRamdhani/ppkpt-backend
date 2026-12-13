@@ -35,6 +35,7 @@ import (
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/cases"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/decision"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/evidence"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/captcha"
@@ -85,6 +86,7 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	prefix := fmt.Sprintf("scn%d", time.Now().UnixNano())
 	satgas := scenarioUser(t, pool, prefix, "satgas", auth.RoleSatgas)
 	pejabat := scenarioUser(t, pool, prefix, "pejabat", auth.RolePejabat)
+	admin := scenarioUser(t, pool, prefix, "admin", auth.RoleAdmin)
 
 	// Tahap 1 — pelapor mengirim laporan portal beserta bukti (FR-01..FR-11).
 	reportSvc := report.NewService(pool, evidenceSvc, auditor, nil, logger,
@@ -137,14 +139,22 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 		t.Fatalf("cari laporan: %v", err)
 	}
 
-	// Tahap 3 — Satgas mengambil kasus (FR-25) lalu memverifikasi kelengkapan
-	// (FR-26) sehingga kasus masuk penelaahan.
+	// Tahap 3 — admin menugaskan kasus ke Satgas (revisi #8/R2: tidak ada lagi
+	// self-assign), lalu Satgas memverifikasi kelengkapan (FR-26) sehingga kasus
+	// masuk penelaahan.
 	casesSvc := cases.NewService(pool, evidenceSvc, auditor, nil, logger,
 		cases.Options{BcryptCost: bcrypt.MinCost})
-	satgasCase := cases.Actor{UserID: satgas, Role: auth.RoleSatgas}
-	if _, err := casesSvc.Take(ctx, satgasCase, reportID, scenarioIP); err != nil {
-		t.Fatalf("ambil kasus: %v", err)
+	adminCase := cases.Actor{UserID: admin, Role: auth.RoleAdmin}
+	reviewDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 7).Format("2006-01-02")
+	examDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 30).Format("2006-01-02")
+	if _, err := casesSvc.Assign(ctx, adminCase, reportID,
+		cases.AssignInput{
+			UserID: satgas, Note: "uji skenario",
+			ReviewDueAt: reviewDue, ExamDueAt: examDue,
+		}, scenarioIP); err != nil {
+		t.Fatalf("tugaskan kasus: %v", err)
 	}
+	satgasCase := cases.Actor{UserID: satgas, Role: auth.RoleSatgas}
 	verification, err := casesSvc.Verify(ctx, satgasCase, reportID,
 		cases.VerificationRequest{Result: "LENGKAP"}, scenarioIP)
 	if err != nil {
@@ -275,7 +285,7 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	// Setiap tahap mencatat audit masing-masing; transisi status dicatat
 	// sekali per perpindahan (6 transisi, tahap awal memakai REPORT_SUBMITTED).
 	for _, action := range []string{
-		"REPORT_SUBMITTED", "CASE_TAKEN", "VERIFICATION_RECORDED",
+		"REPORT_SUBMITTED", "CASE_ASSIGNED", "VERIFICATION_RECORDED",
 		"REVIEW_RECORDED", "REVIEW_CONTINUED", "EXAM_SESSION_CREATED",
 		"EVIDENCE_UPLOADED", "CONCLUSION_SAVED", "CONCLUSION_SUBMITTED",
 		"DECISION_RECORDED", "DELIVERY_RECORDED", "CASE_CLOSED",

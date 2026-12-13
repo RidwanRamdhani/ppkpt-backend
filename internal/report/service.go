@@ -405,7 +405,13 @@ func (s *Service) Status(ctx context.Context, r Report, ip string) (StatusView, 
 		}
 	}
 
-	view := PresentStatus(r, note, s.now())
+	visited, err := s.loadVisitedStatuses(ctx, r.ID)
+	if err != nil {
+		return StatusView{}, err
+	}
+	progress := workflow.BuildProgress(r.Status, visited, verificationRecorded(visited))
+
+	view := PresentStatus(r, note, s.now(), progress)
 
 	// Audit cek status bersifat best-effort: kegagalan audit tidak boleh
 	// menghalangi pelapor melihat status laporannya.
@@ -420,6 +426,46 @@ func (s *Service) Status(ctx context.Context, r Report, ip string) (StatusView, 
 		s.logger.Warn("gagal mencatat audit cek status", "report_id", r.ID, "err", err)
 	}
 	return view, nil
+}
+
+// loadVisitedStatuses mengumpulkan status yang pernah dilalui kasus dari
+// status_history. Dipakai untuk menandai tahap yang selesai/terlewat pada
+// progress bar (revisi #22).
+func (s *Service) loadVisitedStatuses(ctx context.Context, reportID int64) (map[workflow.Status]bool, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT DISTINCT to_status FROM status_history WHERE report_id = $1`, reportID)
+	if err != nil {
+		return nil, fmt.Errorf("report: baca riwayat status: %w", err)
+	}
+	defer rows.Close()
+
+	visited := make(map[workflow.Status]bool, 6)
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			return nil, fmt.Errorf("report: baca riwayat status: %w", err)
+		}
+		visited[workflow.Status(status)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("report: iterasi riwayat status: %w", err)
+	}
+	return visited, nil
+}
+
+// verificationRecorded menurunkan status verifikasi dari riwayat: transisi ke
+// PENELAAHAN (dan tahap sesudahnya) hanya mungkin terjadi setelah verifikasi
+// dicatat.
+func verificationRecorded(visited map[workflow.Status]bool) bool {
+	for _, status := range []workflow.Status{
+		workflow.Penelaahan, workflow.Pemeriksaan, workflow.Rekomendasi,
+		workflow.Keputusan, workflow.Pemantauan, workflow.Selesai,
+	} {
+		if visited[status] {
+			return true
+		}
+	}
+	return false
 }
 
 const appendDescriptionSQL = `

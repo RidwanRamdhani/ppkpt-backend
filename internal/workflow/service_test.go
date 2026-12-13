@@ -53,9 +53,9 @@ func appError(t *testing.T, err error) *httpx.AppError {
 	return appErr
 }
 
-// TestTransitionSuccess memeriksa urutan langkah: UPDATE status + tenggat,
-// INSERT status_history, lalu audit STATUS_CHANGED — semuanya dengan argumen
-// yang benar dan tenggat default 7/30 hari.
+// TestTransitionSuccess memeriksa urutan langkah: UPDATE status + waktu mulai,
+// INSERT status_history, lalu audit STATUS_CHANGED. Tenggat tidak disentuh
+// karena sudah diisi saat kasus dibuat (revisi #16/R7).
 func TestTransitionSuccess(t *testing.T) {
 	db := &fakeDB{rows: 1}
 	aud := &fakeAuditor{}
@@ -76,28 +76,23 @@ func TestTransitionSuccess(t *testing.T) {
 	if !strings.Contains(update.sql, "UPDATE reports") {
 		t.Fatalf("Exec pertama bukan UPDATE reports:\n%s", update.sql)
 	}
-	for _, fragment := range []string{"exam_started_at", "exam_due_at", "make_interval"} {
-		if !strings.Contains(update.sql, fragment) {
-			t.Errorf("SQL UPDATE tidak memuat %q", fragment)
-		}
+	if !strings.Contains(update.sql, "exam_started_at") {
+		t.Errorf("SQL UPDATE tidak memuat exam_started_at:\n%s", update.sql)
 	}
-	// Tahap lain tidak boleh ikut mengisi tenggat penelaahan/penutupan.
-	for _, fragment := range []string{"review_due_at", "closed_at"} {
+	// Tahap lain tidak boleh ikut mengisi waktu mulai/tenggat/penutupan.
+	for _, fragment := range []string{"exam_due_at", "make_interval", "review_due_at", "closed_at"} {
 		if strings.Contains(update.sql, fragment) {
 			t.Errorf("SQL UPDATE untuk PEMERIKSAAN tidak boleh memuat %q", fragment)
 		}
 	}
-	if len(update.args) != 4 {
-		t.Fatalf("argumen UPDATE = %v, ingin 4", update.args)
+	if len(update.args) != 3 {
+		t.Fatalf("argumen UPDATE = %v, ingin 3", update.args)
 	}
 	if update.args[0] != int64(10) {
 		t.Errorf("argumen id = %v, ingin 10", update.args[0])
 	}
 	if update.args[1] != "PENELAAHAN" || update.args[2] != "PEMERIKSAAN" {
 		t.Errorf("argumen status = %v -> %v, ingin PENELAAHAN -> PEMERIKSAAN", update.args[1], update.args[2])
-	}
-	if update.args[3] != 30 {
-		t.Errorf("exam due days = %v, ingin 30", update.args[3])
 	}
 
 	history := db.calls[1]
@@ -157,9 +152,10 @@ func TestTransitionReporterActor(t *testing.T) {
 	}
 }
 
-// TestTransitionUsesConfiguredDeadline memastikan nilai konfigurasi dipakai,
-// bukan hanya default, dan hanya tenggat tahap tujuan yang diisi.
-func TestTransitionUsesConfiguredDeadline(t *testing.T) {
+// TestTransitionDoesNotSetDeadline memastikan transisi tidak lagi memasang
+// tenggat (revisi #16/R7): tenggat diisi sekali saat kasus dibuat oleh trigger,
+// sehingga perubahan konfigurasi hanya berlaku untuk kasus baru.
+func TestTransitionDoesNotSetDeadline(t *testing.T) {
 	db := &fakeDB{rows: 1}
 	svc := workflow.NewService(&fakeAuditor{}, workflow.Options{ReviewDueDays: 3, ExamDueDays: 10})
 
@@ -168,11 +164,14 @@ func TestTransitionUsesConfiguredDeadline(t *testing.T) {
 		t.Fatalf("Transition: %v", err)
 	}
 	update := db.calls[0]
-	if !strings.Contains(update.sql, "review_due_at") || !strings.Contains(update.sql, "make_interval") {
-		t.Errorf("SQL penelaahan tidak memasang review_due_at:\n%s", update.sql)
+	if !strings.Contains(update.sql, "review_started_at = now()") {
+		t.Errorf("SQL penelaahan tidak mengisi review_started_at:\n%s", update.sql)
 	}
-	if len(update.args) != 4 || update.args[3] != 3 {
-		t.Errorf("argumen tenggat = %v, ingin 4 argumen dengan review due 3 hari", update.args)
+	if strings.Contains(update.sql, "review_due_at") || strings.Contains(update.sql, "make_interval") {
+		t.Errorf("SQL transisi tidak boleh menyentuh tenggat:\n%s", update.sql)
+	}
+	if len(update.args) != 3 {
+		t.Errorf("argumen = %v, ingin 3 (tanpa parameter tenggat)", update.args)
 	}
 }
 

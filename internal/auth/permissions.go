@@ -11,7 +11,7 @@ const (
 	PermManualReportCreate Permission = "manual_report.create"
 	PermCaseList           Permission = "case.list"
 	PermCaseView           Permission = "case.view"
-	PermCaseTake           Permission = "case.take"
+	PermCaseAssign         Permission = "case.assign"
 	PermCaseVerify         Permission = "case.verify"
 	PermPartyWrite         Permission = "party.write"
 	PermCaseReview         Permission = "case.review"
@@ -29,13 +29,18 @@ const (
 	PermEvidenceDownload   Permission = "evidence.download"
 	PermDashboardView      Permission = "dashboard.view"
 	PermDashboardWorkload  Permission = "dashboard.workload"
+
+	// Permission khusus role ADMIN (Fase 1 revisi).
+	PermAuditView  Permission = "audit.view"
+	PermUserList   Permission = "user.list"
+	PermMasterView Permission = "master.view"
 )
 
 var permissionMatrix = map[Permission][]string{
 	PermManualReportCreate: {RoleSatgas},
-	PermCaseList:           {RoleSatgas, RolePejabat},
+	PermCaseList:           {RoleSatgas, RolePejabat, RoleAdmin},
 	PermCaseView:           {RoleSatgas, RolePejabat}, // pejabat: hanya kasus yang diajukan
-	PermCaseTake:           {RoleSatgas},
+	PermCaseAssign:         {RoleAdmin},
 	PermCaseVerify:         {RoleSatgas},
 	PermPartyWrite:         {RoleSatgas},
 	PermCaseReview:         {RoleSatgas},
@@ -53,6 +58,9 @@ var permissionMatrix = map[Permission][]string{
 	PermEvidenceDownload:   {RoleSatgas, RolePejabat}, // pejabat: lampiran kasus yang diajukan
 	PermDashboardView:      {RoleSatgas, RolePejabat},
 	PermDashboardWorkload:  {RoleSatgas}, // beban kasus per anggota bersifat operasional
+	PermAuditView:          {RoleAdmin},
+	PermUserList:           {RoleAdmin},
+	PermMasterView:         {RoleSatgas, RolePejabat, RoleAdmin},
 }
 
 // Allowed melaporkan apakah role boleh melakukan aksi. Aksi yang tidak

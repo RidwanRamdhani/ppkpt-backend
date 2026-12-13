@@ -63,7 +63,7 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (*User, er
 		fields["email"] = "Email tidak valid (maksimal 120 karakter)."
 	}
 	if !IsValidRole(in.Role) {
-		fields["role"] = "Role harus SATGAS atau PEJABAT."
+		fields["role"] = "Role harus SATGAS, PEJABAT, atau ADMIN."
 	}
 	if perr := ValidatePassword(in.Password, username, email, emailLocalPart(email)); perr != nil {
 		fields["password"] = perr.Fields["password"]

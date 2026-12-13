@@ -53,6 +53,8 @@ func NewRouter(deps Dependencies) http.Handler {
 	registerReferralRoutes(mux, deps)
 	registerDecisionRoutes(mux, deps)
 	registerDashboardRoutes(mux, deps)
+	registerAdminRoutes(mux, deps)
+	registerMasterRoutes(mux, deps)
 
 	// Autentikasi: login, logout, ganti password, dan /me. Login dan ganti
 	// password dibatasi AuthLimiter (per IP). Route fitur lain memakai

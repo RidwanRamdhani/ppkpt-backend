@@ -137,7 +137,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 			code = exitFailure
 		}
 	} else if *cases == 0 && !*resetCases {
-		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_USERNAME/EMAIL atau SEED_PEJABAT_USERNAME/EMAIL, atau pakai -demo.")
+		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_/SEED_PEJABAT_/SEED_ADMIN_ (USERNAME+EMAIL), atau pakai -demo.")
 	}
 
 	if *resetCases {
@@ -170,6 +170,7 @@ func plan(getenv func(string) string, demo bool) ([]account, error) {
 	for _, g := range []struct{ prefix, role, defName string }{
 		{"SEED_SATGAS_", auth.RoleSatgas, "Satgas PPKPT"},
 		{"SEED_PEJABAT_", auth.RolePejabat, "Pejabat Berwenang"},
+		{"SEED_ADMIN_", auth.RoleAdmin, "Administrator PPKPT"},
 	} {
 		username, email := getenv(g.prefix+"USERNAME"), getenv(g.prefix+"EMAIL")
 		if username == "" || email == "" {
@@ -204,6 +205,7 @@ func plan(getenv func(string) string, demo bool) ([]account, error) {
 			{"Satgas B", "satgas.b", auth.RoleSatgas},
 			{"Satgas C", "satgas.c", auth.RoleSatgas},
 			{"Pejabat A", "pejabat.a", auth.RolePejabat},
+			{"Admin A", "admin.a", auth.RoleAdmin},
 		} {
 			out = append(out, account{in: auth.CreateUserInput{
 				Name: d.name, Username: d.username, Email: d.username + "@demo.ppkpt.local", Role: d.role,
@@ -218,7 +220,7 @@ func plan(getenv func(string) string, demo bool) ([]account, error) {
 // exit code 1 tetapi akun lain tetap diproses.
 func seed(ctx context.Context, svc accountCreator, accounts []account, stdout, stderr io.Writer) int {
 	if len(accounts) == 0 {
-		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_USERNAME/EMAIL atau SEED_PEJABAT_USERNAME/EMAIL, atau pakai -demo.")
+		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_/SEED_PEJABAT_/SEED_ADMIN_ (USERNAME+EMAIL), atau pakai -demo.")
 		return exitOK
 	}
 	code := exitOK
