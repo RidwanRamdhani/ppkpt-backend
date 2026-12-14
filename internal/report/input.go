@@ -1,33 +1,44 @@
 package report
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/mail"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/master"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 )
 
 // SubmitRequest adalah bentuk JSON bagian "payload" pada POST /api/reports.
 // Nama field mengikuti kontrak frontend (Phase 6.1 panduan).
 type SubmitRequest struct {
-	Reporter              ReporterInput     `json:"reporter"`
-	ReporterIsVictim      bool              `json:"reporter_is_victim"`
-	Victim                *PersonInput      `json:"victim"`
-	Accused               []PersonInput     `json:"accused"`
-	Incidents             []IncidentRequest `json:"incidents"`
-	ViolationTypes        []string          `json:"violation_types"`
-	Chronology            string            `json:"chronology"`
-	AdditionalDescription string            `json:"additional_description"`
-	ReportedElsewhere     bool              `json:"reported_elsewhere"`
-	ReportedTo            string            `json:"reported_to"`
-	EffortsMade           string            `json:"efforts_made"`
-	Expectation           string            `json:"expectation"`
-	Consent               bool              `json:"consent"`
-	ConsentTextVersion    string            `json:"consent_text_version"`
+	Reporter              ReporterInput         `json:"reporter"`
+	ReporterIsVictim      bool                  `json:"reporter_is_victim"`
+	Victim                *PersonInput          `json:"victim"`
+	Accused               []PersonInput         `json:"accused"`
+	Incidents             []IncidentRequest     `json:"incidents"`
+	ViolationTypes        []string              `json:"violation_types"`
+	EvidenceLinks         []EvidenceLinkRequest `json:"evidence_links"`
+	Witnesses             []WitnessRequest      `json:"witnesses"`
+	AdditionalDescription string                `json:"additional_description"`
+	ReportedElsewhere     bool                  `json:"reported_elsewhere"`
+	ReportedTo            string                `json:"reported_to"`
+	Expectation           string                `json:"expectation"`
+	Consent               bool                  `json:"consent"`
+	ConsentTextVersion    string                `json:"consent_text_version"`
+
+	// Deprecated: diterima hanya agar bundle frontend lama yang masih
+	// ter-cache tidak ditolak 422 saat rollout; nilainya diabaikan sepenuhnya
+	// (R16: kronologi dihapus, Kejadian menjadi satu-satunya sumber; #6
+	// menghapus upaya).
+	Chronology  string            `json:"chronology,omitempty"`
+	EffortsMade string            `json:"efforts_made,omitempty"`
+	Timeline    []json.RawMessage `json:"timeline,omitempty"`
 }
 
 // ReporterInput adalah identitas pelapor.
@@ -66,6 +77,21 @@ type IncidentRequest struct {
 	Description string `json:"description"`
 }
 
+// EvidenceLinkRequest adalah satu tautan bukti (#4, R10). Dipakai terutama
+// untuk video agar tidak perlu mengunggah berkas besar.
+type EvidenceLinkRequest struct {
+	URL  string `json:"url"`
+	Note string `json:"note"`
+}
+
+// WitnessRequest adalah satu saksi yang dicatat pelapor (#18).
+type WitnessRequest struct {
+	Name        string `json:"name"`
+	Contact     string `json:"contact"`
+	Involvement string `json:"involvement"`
+	Note        string `json:"note"`
+}
+
 // Submission adalah payload yang sudah dinormalisasi dan divalidasi, siap
 // ditulis ke database. Tanggal kejadian sudah berbentuk time.Time.
 type Submission struct {
@@ -75,11 +101,11 @@ type Submission struct {
 	Accused               []PersonInput
 	Incidents             []Incident
 	ViolationTypes        []string
-	Chronology            string
+	EvidenceLinks         []EvidenceLink
+	Witnesses             []Witness
 	AdditionalDescription string
 	ReportedElsewhere     bool
 	ReportedTo            string
-	EffortsMade           string
 	Expectation           string
 	ConsentTextVersion    string
 }
@@ -92,23 +118,41 @@ type Incident struct {
 	Description string
 }
 
+// EvidenceLink adalah tautan bukti yang sudah divalidasi.
+type EvidenceLink struct {
+	URL  string
+	Note string
+}
+
+// Witness adalah saksi yang sudah divalidasi.
+type Witness struct {
+	Name        string
+	Contact     string
+	Involvement string
+	Note        string
+}
+
 const (
-	maxNameRunes       = 100 // reporters.name, parties.name, institution
-	maxIDNumberRunes   = 30
-	maxGenderRunes     = 15
-	maxCategoryRunes   = 30
-	maxFacultyRunes    = 100
-	maxProgramRunes    = 100
-	maxPhoneRunes      = 20
-	maxEmailRunes      = 120
-	maxContactRunes    = 120
-	maxRelationRunes   = 100
-	maxLocationRunes   = 200
-	maxReportedToRunes = 150
-	maxShortTextRunes  = 5_000
-	maxChronologyRunes = 20_000
-	minVictimAge       = 15
-	maxVictimAge       = 100
+	maxNameRunes         = 100 // reporters.name, parties.name, institution
+	maxIDNumberRunes     = 30
+	maxGenderRunes       = 15
+	maxCategoryRunes     = 30
+	maxFacultyRunes      = 100
+	maxProgramRunes      = 100
+	maxPhoneRunes        = 20
+	maxEmailRunes        = 120
+	maxContactRunes      = 120
+	maxRelationRunes     = 100
+	maxInvolvementRunes  = 100
+	maxLocationRunes     = 200
+	maxReportedToRunes   = 150
+	maxShortTextRunes    = 5_000
+	maxEvidenceNoteRunes = 500
+	maxEvidenceLinkRunes = 2048
+	maxEvidenceLinks     = 20
+	maxWitnesses         = 20
+	minVictimAge         = 15
+	maxVictimAge         = 100
 )
 
 // Nilai gender yang diterima (enum ketat, tanpa normalisasi penulisan).
@@ -134,15 +178,8 @@ var validGenders = map[string]struct{}{
 	GenderLainnya:   {},
 }
 
-// validViolationCodes sesuai master violation_types pada migrasi 0001.
-var validViolationCodes = map[string]struct{}{
-	"FISIK":                    {},
-	"PSIKIS":                   {},
-	"PERUNDUNGAN":              {},
-	"SEKSUAL":                  {},
-	"DISKRIMINASI_INTOLERANSI": {},
-	"KEBIJAKAN_KEKERASAN":      {},
-}
+// Daftar jenis dugaan dan normalisasi alias dipusatkan di paket master (R15);
+// lihat master.IsViolationID.
 
 // knownConsentVersions adalah versi teks persetujuan yang diterima server.
 var knownConsentVersions = map[string]struct{}{"1.0": {}}
@@ -198,11 +235,9 @@ func (r SubmitRequest) ValidateWith(now time.Time, opts ValidationOptions) (Subm
 		Victim:                r.Victim.normalizedPtr(),
 		Accused:               normalizePeople(r.Accused),
 		ViolationTypes:        normalizeCodes(r.ViolationTypes),
-		Chronology:            strings.TrimSpace(r.Chronology),
 		AdditionalDescription: strings.TrimSpace(r.AdditionalDescription),
 		ReportedElsewhere:     r.ReportedElsewhere,
 		ReportedTo:            strings.TrimSpace(r.ReportedTo),
-		EffortsMade:           strings.TrimSpace(r.EffortsMade),
 		Expectation:           strings.TrimSpace(r.Expectation),
 		ConsentTextVersion:    strings.TrimSpace(r.ConsentTextVersion),
 	}
@@ -240,14 +275,42 @@ func (r SubmitRequest) ValidateWith(now time.Time, opts ValidationOptions) (Subm
 		v.add("violation_types", "Minimal satu jenis dugaan kekerasan wajib dipilih.")
 	}
 	for _, code := range sub.ViolationTypes {
-		if _, ok := validViolationCodes[code]; !ok {
+		if !master.IsViolationID(code) {
 			v.add("violation_types", "Jenis dugaan kekerasan tidak dikenal.")
 			break
 		}
 	}
 
-	v.required("chronology", sub.Chronology)
-	v.maxRunes("chronology", sub.Chronology, maxChronologyRunes)
+	// R16: kronologi tidak lagi menjadi input terpisah; Kejadian (incidents)
+	// adalah satu-satunya sumber urutan kejadian untuk BAP kronologis.
+
+	// Tautan bukti (#4, R10). Bukti wajib minimal satu total (tautan atau
+	// berkas) ditegakkan di service karena berkas baru diketahui di sana.
+	sub.EvidenceLinks = make([]EvidenceLink, 0, len(r.EvidenceLinks))
+	for i, link := range r.EvidenceLinks {
+		prefix := fmt.Sprintf("evidence_links[%d]", i)
+		parsed, ok := validateEvidenceLink(link, prefix, v)
+		if ok {
+			sub.EvidenceLinks = append(sub.EvidenceLinks, parsed)
+		}
+	}
+	if len(r.EvidenceLinks) > maxEvidenceLinks {
+		v.add("evidence_links", fmt.Sprintf("Maksimal %d tautan bukti.", maxEvidenceLinks))
+	}
+	sub.EvidenceLinks = dedupeEvidenceLinks(sub.EvidenceLinks)
+
+	// Saksi (#18). Opsional jumlahnya; data sensitif, hanya untuk Satgas.
+	sub.Witnesses = make([]Witness, 0, len(r.Witnesses))
+	for i, witness := range r.Witnesses {
+		prefix := fmt.Sprintf("witnesses[%d]", i)
+		parsed, ok := validateWitness(witness, prefix, v)
+		if ok {
+			sub.Witnesses = append(sub.Witnesses, parsed)
+		}
+	}
+	if len(r.Witnesses) > maxWitnesses {
+		v.add("witnesses", fmt.Sprintf("Maksimal %d saksi.", maxWitnesses))
+	}
 
 	v.maxRunes("additional_description", sub.AdditionalDescription, maxShortTextRunes)
 
@@ -255,7 +318,6 @@ func (r SubmitRequest) ValidateWith(now time.Time, opts ValidationOptions) (Subm
 		v.required("reported_to", sub.ReportedTo)
 	}
 	v.maxRunes("reported_to", sub.ReportedTo, maxReportedToRunes)
-	v.maxRunes("efforts_made", sub.EffortsMade, maxShortTextRunes)
 	v.maxRunes("expectation", sub.Expectation, maxShortTextRunes)
 
 	if opts.RequireConsent {
@@ -392,6 +454,74 @@ func validateIncident(now time.Time, inc IncidentRequest, prefix string, v *vali
 	return parsed, nil
 }
 
+// validateEvidenceLink memeriksa satu tautan bukti (#4, R10). Hanya http/https:
+// skema lain (ftp, javascript, file) ditolak.
+func validateEvidenceLink(link EvidenceLinkRequest, prefix string, v *validator) (EvidenceLink, bool) {
+	raw := strings.TrimSpace(link.URL)
+	note := strings.TrimSpace(link.Note)
+	if raw == "" {
+		v.add(prefix+".url", "Tautan bukti wajib diisi.")
+		return EvidenceLink{}, false
+	}
+	v.maxRunes(prefix+".url", raw, maxEvidenceLinkRunes)
+	v.maxRunes(prefix+".note", note, maxEvidenceNoteRunes)
+	if strings.ContainsAny(raw, " \t\r\n") {
+		v.add(prefix+".url", "Tautan tidak boleh mengandung spasi.")
+		return EvidenceLink{}, false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		v.add(prefix+".url", "Tautan bukti tidak valid.")
+		return EvidenceLink{}, false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		v.add(prefix+".url", "Tautan harus diawali http:// atau https://.")
+		return EvidenceLink{}, false
+	}
+	if _, failed := v.fields[prefix+".url"]; failed {
+		return EvidenceLink{}, false
+	}
+	return EvidenceLink{URL: raw, Note: note}, true
+}
+
+// dedupeEvidenceLinks membuang URL duplikat dengan mempertahankan kemunculan
+// pertama.
+func dedupeEvidenceLinks(links []EvidenceLink) []EvidenceLink {
+	if len(links) < 2 {
+		return links
+	}
+	seen := make(map[string]struct{}, len(links))
+	out := make([]EvidenceLink, 0, len(links))
+	for _, link := range links {
+		if _, ok := seen[link.URL]; ok {
+			continue
+		}
+		seen[link.URL] = struct{}{}
+		out = append(out, link)
+	}
+	return out
+}
+
+// validateWitness memeriksa satu saksi (#18). Nama wajib; field lain opsional
+// dengan batas panjang sesuai kolom tabel.
+func validateWitness(witness WitnessRequest, prefix string, v *validator) (Witness, bool) {
+	parsed := Witness{
+		Name:        strings.TrimSpace(witness.Name),
+		Contact:     strings.TrimSpace(witness.Contact),
+		Involvement: strings.TrimSpace(witness.Involvement),
+		Note:        strings.TrimSpace(witness.Note),
+	}
+	v.required(prefix+".name", parsed.Name)
+	v.maxRunes(prefix+".name", parsed.Name, maxNameRunes)
+	v.maxRunes(prefix+".contact", parsed.Contact, maxContactRunes)
+	v.maxRunes(prefix+".involvement", parsed.Involvement, maxInvolvementRunes)
+	v.maxRunes(prefix+".note", parsed.Note, maxShortTextRunes)
+	if _, failed := v.fields[prefix+".name"]; failed {
+		return Witness{}, false
+	}
+	return parsed, true
+}
+
 func (r ReporterInput) normalized() ReporterInput {
 	r.Name = strings.TrimSpace(r.Name)
 	r.Gender = strings.TrimSpace(r.Gender)
@@ -437,13 +567,13 @@ func normalizePeople(in []PersonInput) []PersonInput {
 	return out
 }
 
-// normalizeCodes merapikan kode jenis dugaan: trim, huruf besar, buang
-// duplikat, dan pertahankan urutan kemunculan.
+// normalizeCodes merapikan kode jenis dugaan: trim, huruf besar, alias kode
+// lama -> ID master (R15), buang duplikat, dan pertahankan urutan kemunculan.
 func normalizeCodes(in []string) []string {
 	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
 	for _, raw := range in {
-		code := strings.ToUpper(strings.TrimSpace(raw))
+		code := master.NormalizeViolationID(raw)
 		if code == "" {
 			continue
 		}

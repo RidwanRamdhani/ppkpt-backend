@@ -34,6 +34,20 @@ func (h *Handler) Violations(w http.ResponseWriter, r *http.Request) {
 	h.writeList(w, items, err)
 }
 
+// PublicViolations menangani GET /api/public/violations: katalog jenis dugaan
+// beserta landasan hukum untuk form pelaporan portal (tanpa sesi, R14).
+func (h *Handler) PublicViolations(w http.ResponseWriter, r *http.Request) {
+	items, err := h.svc.PublicViolations(r.Context())
+	if err != nil {
+		httpx.WriteError(w, httpx.FromError(err))
+		return
+	}
+	// Master per versi bersifat immutable; cache singkat aman dan mengurangi
+	// beban endpoint publik.
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 // Factors menangani GET /api/master/factors?kind=.
 func (h *Handler) Factors(w http.ResponseWriter, r *http.Request) {
 	items, err := h.svc.Factors(r.Context(), r.URL.Query().Get("kind"))

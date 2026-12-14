@@ -130,8 +130,10 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest, files []*multip
 	if err != nil {
 		return Result{}, err
 	}
-	if len(validated) == 0 {
-		appErr = httpx.ErrValidation("Minimal satu berkas bukti wajib dilampirkan.")
+	// R10: bukti wajib minimal satu total — unggah berkas ATAU tautan (mis.
+	// video di YouTube/Drive yang terlalu besar untuk diunggah).
+	if len(validated) == 0 && len(sub.EvidenceLinks) == 0 {
+		appErr = httpx.ErrValidation("Minimal satu bukti wajib dilampirkan (unggah berkas atau tautan video).")
 		appErr.Fields = map[string]string{"evidences": appErr.Message}
 		return Result{}, appErr
 	}
@@ -220,6 +222,12 @@ func (s *Service) insert(ctx context.Context, sub Submission, caseNumber, pinHas
 		if err := insertViolationTypes(ctx, tx, id, sub.ViolationTypes); err != nil {
 			return err
 		}
+		if err := insertEvidenceLinks(ctx, tx, id, sub.EvidenceLinks); err != nil {
+			return err
+		}
+		if err := insertWitnesses(ctx, tx, id, sub.Witnesses); err != nil {
+			return err
+		}
 		if err := s.evidence.SaveMetadata(ctx, tx, id, evidence.CategoryBukti, stored, nil); err != nil {
 			return err
 		}
@@ -238,6 +246,11 @@ func (s *Service) insert(ctx context.Context, sub Submission, caseNumber, pinHas
 			Detail: map[string]any{
 				"channel":         "PORTAL",
 				"violation_types": sub.ViolationTypes,
+				// Hanya jumlah: identitas saksi tidak boleh masuk audit (data
+				// sensitif, #18).
+				"incidents":      len(sub.Incidents),
+				"evidence_links": len(sub.EvidenceLinks),
+				"witnesses":      len(sub.Witnesses),
 			},
 		})
 	})
@@ -249,10 +262,10 @@ func (s *Service) insert(ctx context.Context, sub Submission, caseNumber, pinHas
 
 const insertReportSQL = `
 	INSERT INTO reports
-		(case_number, pin_hash, channel, status, reporter_is_victim, chronology,
-		 additional_description, reported_elsewhere, reported_to, efforts_made,
+		(case_number, pin_hash, channel, status, reporter_is_victim,
+		 additional_description, reported_elsewhere, reported_to,
 		 expectation, consent_at, consent_text_version)
-	VALUES ($1, $2, 'PORTAL', 'DILAPORKAN', $3, $4, $5, $6, $7, $8, $9, now(), $10)
+	VALUES ($1, $2, 'PORTAL', 'DILAPORKAN', $3, $4, $5, $6, $7, now(), $8)
 	ON CONFLICT (case_number) DO NOTHING
 	RETURNING id`
 
@@ -262,11 +275,9 @@ func insertReport(ctx context.Context, tx pgx.Tx, sub Submission, caseNumber, pi
 		caseNumber,
 		pinHash,
 		sub.ReporterIsVictim,
-		sub.Chronology,
 		nullIfEmpty(sub.AdditionalDescription),
 		sub.ReportedElsewhere,
 		nullIfEmpty(sub.ReportedTo),
-		nullIfEmpty(sub.EffortsMade),
 		nullIfEmpty(sub.Expectation),
 		sub.ConsentTextVersion,
 	).Scan(&id)
@@ -375,8 +386,8 @@ func insertIncident(ctx context.Context, tx pgx.Tx, reportID int64, inc Incident
 func insertViolationTypes(ctx context.Context, tx pgx.Tx, reportID int64, codes []string) error {
 	for _, code := range codes {
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO report_violation_types (report_id, violation_type_id)
-			SELECT $1, id FROM violation_types WHERE code = $2`, reportID, code)
+			INSERT INTO report_violations (report_id, violation_id)
+			SELECT $1, id FROM ppkpt_master.violations WHERE id = $2`, reportID, code)
 		if err != nil {
 			return fmt.Errorf("report: simpan jenis dugaan: %w", err)
 		}
@@ -384,6 +395,35 @@ func insertViolationTypes(ctx context.Context, tx pgx.Tx, reportID int64, codes 
 			appErr := httpx.ErrValidation("Jenis dugaan kekerasan tidak dikenal.")
 			appErr.Fields = map[string]string{"violation_types": appErr.Message}
 			return appErr
+		}
+	}
+	return nil
+}
+
+func insertEvidenceLinks(ctx context.Context, tx pgx.Tx, reportID int64, links []EvidenceLink) error {
+	for _, link := range links {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO report_evidence_links (report_id, url, note)
+			VALUES ($1, $2, $3)`,
+			reportID, link.URL, nullIfEmpty(link.Note))
+		if err != nil {
+			return fmt.Errorf("report: simpan tautan bukti: %w", err)
+		}
+	}
+	return nil
+}
+
+func insertWitnesses(ctx context.Context, tx pgx.Tx, reportID int64, witnesses []Witness) error {
+	for _, witness := range witnesses {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO report_witnesses (report_id, name, contact, involvement, note)
+			VALUES ($1, $2, $3, $4, $5)`,
+			reportID, witness.Name,
+			nullIfEmpty(witness.Contact),
+			nullIfEmpty(witness.Involvement),
+			nullIfEmpty(witness.Note))
+		if err != nil {
+			return fmt.Errorf("report: simpan saksi: %w", err)
 		}
 	}
 	return nil

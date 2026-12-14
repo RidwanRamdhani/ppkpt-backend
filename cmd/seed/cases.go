@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/master"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -75,7 +76,7 @@ type seedReport struct {
 	reviewDue   *time.Time
 	examStart   *time.Time
 	examDue     *time.Time
-	violationID int16
+	violationID string
 	faculty     string
 	category    string
 	history     []statusTransitionSeed
@@ -250,13 +251,13 @@ func newSeedReport(rng *rand.Rand, now time.Time, satgasIDs []int64, authorAvail
 	channel := seedChannels[rng.Intn(len(seedChannels))]
 	createdAt := now.Add(-time.Duration(rng.Int63n(int64(365 * 24 * time.Hour))))
 
-	violationID := rng.Intn(6) + 1 // 1..6 sesuai master violation_types
+	violationID := master.ViolationIDs[rng.Intn(len(master.ViolationIDs))] // ID master (0009)
 	report := &seedReport{
 		caseNumber:  randomCaseNumber(rng),
 		channel:     channel,
 		status:      status,
 		createdAt:   createdAt,
-		violationID: int16(violationID), //nolint:gosec // rentang 1..6 dijamin
+		violationID: violationID,
 		faculty:     seedFaculties[rng.Intn(len(seedFaculties))],
 		category:    seedCategories[rng.Intn(len(seedCategories))],
 	}
@@ -534,8 +535,8 @@ func insertViolationTypes(ctx context.Context, pool *pgxpool.Pool, reports []*se
 	for _, report := range reports {
 		rows = append(rows, []any{report.id, report.violationID})
 	}
-	_, err := pool.CopyFrom(ctx, pgx.Identifier{"report_violation_types"},
-		[]string{"report_id", "violation_type_id"},
+	_, err := pool.CopyFrom(ctx, pgx.Identifier{"report_violations"},
+		[]string{"report_id", "violation_id"},
 		pgx.CopyFromRows(rows))
 	if err != nil {
 		return fmt.Errorf("buat jenis dugaan dummy: %w", err)

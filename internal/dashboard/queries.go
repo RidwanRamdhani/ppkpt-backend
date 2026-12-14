@@ -30,13 +30,12 @@ ORDER BY 1`
 
 // violationDistributionSQL menghitung kasus per jenis dugaan kekerasan.
 const violationDistributionSQL = `
-SELECT vt.code, count(DISTINCT r.id)
+SELECT rv.violation_id, count(DISTINCT r.id)
 FROM reports r
-JOIN report_violation_types rvt ON rvt.report_id = r.id
-JOIN violation_types vt ON vt.id = rvt.violation_type_id
+JOIN report_violations rv ON rv.report_id = r.id
 WHERE r.created_at >= $1 AND r.created_at < $2
-GROUP BY vt.code
-ORDER BY count(DISTINCT r.id) DESC, vt.code`
+GROUP BY rv.violation_id
+ORDER BY count(DISTINCT r.id) DESC, rv.violation_id`
 
 // channelDistributionSQL menghitung kasus per kanal pelaporan.
 const channelDistributionSQL = `

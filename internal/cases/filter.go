@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/master"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
 )
@@ -39,16 +40,6 @@ var validChannels = map[string]struct{}{
 	"RUJUKAN":    {},
 }
 
-// validViolationCodes sesuai master violation_types pada migrasi 0001.
-var validViolationCodes = map[string]struct{}{
-	"FISIK":                    {},
-	"PSIKIS":                   {},
-	"PERUNDUNGAN":              {},
-	"SEKSUAL":                  {},
-	"DISKRIMINASI_INTOLERANSI": {},
-	"KEBIJAKAN_KEKERASAN":      {},
-}
-
 // ParseFilter memvalidasi seluruh query param. Semua kesalahan dikumpulkan ke
 // Fields agar frontend dapat menandai isian yang salah (422).
 func ParseFilter(values url.Values, userID int64) (Filter, *httpx.AppError) {
@@ -73,10 +64,10 @@ func ParseFilter(values url.Values, userID int64) (Filter, *httpx.AppError) {
 	}
 
 	if raw := strings.ToUpper(strings.TrimSpace(values.Get("violation_type"))); raw != "" {
-		if _, ok := validViolationCodes[raw]; !ok {
+		if !master.IsViolationID(raw) {
 			fields["violation_type"] = "Jenis dugaan kekerasan tidak dikenal."
 		} else {
-			f.ViolationType = raw
+			f.ViolationType = master.NormalizeViolationID(raw)
 		}
 	}
 

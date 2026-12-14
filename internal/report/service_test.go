@@ -157,15 +157,15 @@ func TestSubmitRejectsInvalidPayload(t *testing.T) {
 	svc := newSubmitService(store, sender)
 
 	req := validRequest()
-	req.Chronology = ""
+	req.ViolationTypes = []string{"PENIPUAN"}
 
 	_, err := svc.Submit(context.Background(), req, nil, "203.0.113.5")
 	var appErr = appErrorOf(t, err)
 	if appErr.Status != 422 {
 		t.Fatalf("status = %d, ingin 422", appErr.Status)
 	}
-	if _, ok := appErr.Fields["chronology"]; !ok {
-		t.Errorf("field chronology tidak ada: %v", appErr.Fields)
+	if _, ok := appErr.Fields["violation_types"]; !ok {
+		t.Errorf("field violation_types tidak ada: %v", appErr.Fields)
 	}
 	if store.putCount() != 0 {
 		t.Errorf("ada %d objek terunggah padahal payload tidak valid", store.putCount())
@@ -175,12 +175,16 @@ func TestSubmitRejectsInvalidPayload(t *testing.T) {
 	}
 }
 
-// TestSubmitRequiresEvidence memastikan minimal satu bukti wajib.
+// TestSubmitRequiresEvidence memastikan minimal satu bukti wajib: tanpa berkas
+// DAN tanpa tautan ditolak sebelum menyentuh database (R10).
 func TestSubmitRequiresEvidence(t *testing.T) {
 	store := newFakeObjectStore()
 	svc := newSubmitService(store, &fakeSender{})
 
-	_, err := svc.Submit(context.Background(), validRequest(), nil, "203.0.113.5")
+	req := validRequest()
+	req.EvidenceLinks = nil
+
+	_, err := svc.Submit(context.Background(), req, nil, "203.0.113.5")
 	var appErr = appErrorOf(t, err)
 	if appErr.Status != 422 {
 		t.Fatalf("status = %d, ingin 422", appErr.Status)

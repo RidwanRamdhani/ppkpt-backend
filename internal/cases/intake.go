@@ -178,6 +178,12 @@ func (s *Service) insertManual(
 		if err := insertManualViolationTypes(ctx, tx, id, input.Submission.ViolationTypes); err != nil {
 			return err
 		}
+		if err := insertManualEvidenceLinks(ctx, tx, id, input.Submission.EvidenceLinks); err != nil {
+			return err
+		}
+		if err := insertManualWitnesses(ctx, tx, id, input.Submission.Witnesses); err != nil {
+			return err
+		}
 		if len(stored) > 0 {
 			if err := s.evidence.SaveMetadata(ctx, tx, id, evidence.CategoryBukti, stored, &userID); err != nil {
 				return err
@@ -198,7 +204,10 @@ func (s *Service) insertManual(
 			EntityID:  &id,
 			IP:        ip,
 			Detail: map[string]any{
-				"channel": input.Channel,
+				"channel":        input.Channel,
+				"incidents":      len(input.Submission.Incidents),
+				"evidence_links": len(input.Submission.EvidenceLinks),
+				"witnesses":      len(input.Submission.Witnesses),
 			},
 		})
 	})
@@ -211,9 +220,9 @@ func (s *Service) insertManual(
 const insertManualReportSQL = `
 	INSERT INTO reports
 		(case_number, pin_hash, channel, referral_unit, status, reporter_confidential,
-		 reporter_is_victim, chronology, additional_description, reported_elsewhere,
-		 reported_to, efforts_made, expectation, assigned_to, entered_by, received_at)
-	VALUES ($1, $2, $3, $4, 'DILAPORKAN', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		 reporter_is_victim, additional_description, reported_elsewhere,
+		 reported_to, expectation, assigned_to, entered_by, received_at)
+	VALUES ($1, $2, $3, $4, 'DILAPORKAN', $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	ON CONFLICT (case_number) DO NOTHING
 	RETURNING id`
 
@@ -232,11 +241,9 @@ func insertManualReport(
 		nullIfEmpty(input.ReferralUnit),
 		input.ReporterConfidential,
 		input.Submission.ReporterIsVictim,
-		input.Submission.Chronology,
 		nullIfEmpty(additional),
 		input.Submission.ReportedElsewhere,
 		nullIfEmpty(input.Submission.ReportedTo),
-		nullIfEmpty(input.Submission.EffortsMade),
 		nullIfEmpty(input.Submission.Expectation),
 		nil, // assigned_to: laporan masuk pool belum ditugaskan; admin yang menugaskan (R2)
 		userID,
@@ -344,8 +351,8 @@ func insertManualIncident(ctx context.Context, tx pgx.Tx, reportID int64, inc re
 func insertManualViolationTypes(ctx context.Context, tx pgx.Tx, reportID int64, codes []string) error {
 	for _, code := range codes {
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO report_violation_types (report_id, violation_type_id)
-			SELECT $1, id FROM violation_types WHERE code = $2`, reportID, code)
+			INSERT INTO report_violations (report_id, violation_id)
+			SELECT $1, id FROM ppkpt_master.violations WHERE id = $2`, reportID, code)
 		if err != nil {
 			return fmt.Errorf("cases: simpan jenis dugaan: %w", err)
 		}
@@ -353,6 +360,35 @@ func insertManualViolationTypes(ctx context.Context, tx pgx.Tx, reportID int64, 
 			appErr := httpx.ErrValidation("Jenis dugaan kekerasan tidak dikenal.")
 			appErr.Fields = map[string]string{"violation_types": appErr.Message}
 			return appErr
+		}
+	}
+	return nil
+}
+
+func insertManualEvidenceLinks(ctx context.Context, tx pgx.Tx, reportID int64, links []report.EvidenceLink) error {
+	for _, link := range links {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO report_evidence_links (report_id, url, note)
+			VALUES ($1, $2, $3)`,
+			reportID, link.URL, nullIfEmpty(link.Note))
+		if err != nil {
+			return fmt.Errorf("cases: simpan tautan bukti: %w", err)
+		}
+	}
+	return nil
+}
+
+func insertManualWitnesses(ctx context.Context, tx pgx.Tx, reportID int64, witnesses []report.Witness) error {
+	for _, witness := range witnesses {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO report_witnesses (report_id, name, contact, involvement, note)
+			VALUES ($1, $2, $3, $4, $5)`,
+			reportID, witness.Name,
+			nullIfEmpty(witness.Contact),
+			nullIfEmpty(witness.Involvement),
+			nullIfEmpty(witness.Note))
+		if err != nil {
+			return fmt.Errorf("cases: simpan saksi: %w", err)
 		}
 	}
 	return nil

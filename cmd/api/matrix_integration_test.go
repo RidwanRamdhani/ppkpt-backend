@@ -213,6 +213,18 @@ func TestIntegrasiMatriksHakAkses(t *testing.T) {
 	if denied < 2 {
 		t.Errorf("audit FORBIDDEN_ACCESS = %d, ingin minimal 2 (satu per role)", denied)
 	}
+
+	// Katalog jenis dugaan untuk form portal (R14): harus 200 tanpa sesi dan
+	// memuat 6 jenis master beserta landasan hukumnya.
+	publicRec := matrixSend(router, http.MethodGet, "/api/public/violations", "")
+	if publicRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/public/violations tanpa sesi: %d (%s), ingin 200",
+			publicRec.Code, publicRec.Body.String())
+	}
+	if !strings.Contains(publicRec.Body.String(), `"legal_basis"`) ||
+		!strings.Contains(publicRec.Body.String(), `"FISIK"`) {
+		t.Errorf("katalog publik tidak memuat landasan hukum/jenis master: %s", publicRec.Body.String())
+	}
 }
 
 // matrixLoginAs membuat akun dengan role tertentu lalu login (tanpa 2FA) untuk

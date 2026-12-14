@@ -47,11 +47,19 @@ type Clause struct {
 }
 
 // Violation adalah jenis kekerasan pada master (6 jenis, tertaut ke pasal PM55).
+// Konteks regulasi (R14/#1) disertakan agar frontend dapat menampilkan
+// landasan hukum tanpa request tambahan.
 type Violation struct {
 	ID                     string `json:"id"`
 	Label                  string `json:"label"`
+	Description            string `json:"description"`
 	RequiresPowerImbalance bool   `json:"requires_power_imbalance"`
 	Clause                 Clause `json:"clause"`
+	RegulationID           string `json:"regulation_id"`
+	RegulationNumber       string `json:"regulation_number"`
+	RegulationTitle        string `json:"regulation_title"`
+	VersionID              string `json:"version_id"`
+	ReviewStatus           string `json:"review_status"`
 }
 
 // Factor adalah faktor meringankan/ memberatkan.
@@ -151,13 +159,19 @@ func (s *Service) Regulations(ctx context.Context) ([]Regulation, error) {
 	return items, nil
 }
 
-// Violations mengembalikan 6 jenis kekerasan master beserta pasalnya.
+// Violations mengembalikan 6 jenis kekerasan master beserta pasal dan konteks
+// regulasinya (R14/#1).
 func (s *Service) Violations(ctx context.Context) ([]Violation, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT v.id, COALESCE(v.label, ''), COALESCE(v.requires_power_imbalance, FALSE),
-		       c.id, COALESCE(c.locator, ''), COALESCE(c.summary, ''), COALESCE(c.kind, '')
+		SELECT v.id, COALESCE(v.label, ''),
+		       COALESCE(v.requires_power_imbalance, FALSE),
+		       c.id, COALESCE(c.locator, ''), COALESCE(c.summary, ''), COALESCE(c.kind, ''),
+		       COALESCE(r.id, ''), COALESCE(r.number, ''), COALESCE(r.title, ''),
+		       COALESCE(ver.id, ''), COALESCE(ver.review_status, '')
 		FROM ppkpt_master.violations v
 		JOIN ppkpt_master.clauses c ON c.id = v.clause_id
+		JOIN ppkpt_master.versions ver ON ver.id = c.version_id
+		JOIN ppkpt_master.regulations r ON r.id = ver.regulation_id
 		ORDER BY v.id`)
 	if err != nil {
 		return nil, fmt.Errorf("master: baca jenis kekerasan: %w", err)
@@ -170,13 +184,61 @@ func (s *Service) Violations(ctx context.Context) ([]Violation, error) {
 		if err := rows.Scan(
 			&item.ID, &item.Label, &item.RequiresPowerImbalance,
 			&item.Clause.ID, &item.Clause.Locator, &item.Clause.Summary, &item.Clause.Kind,
+			&item.RegulationID, &item.RegulationNumber, &item.RegulationTitle,
+			&item.VersionID, &item.ReviewStatus,
 		); err != nil {
 			return nil, fmt.Errorf("master: baca jenis kekerasan: %w", err)
 		}
+		item.Description = item.Clause.Summary
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("master: iterasi jenis kekerasan: %w", err)
+	}
+	return items, nil
+}
+
+// PublicLegalBasis adalah landasan hukum ramping untuk form portal (#1).
+type PublicLegalBasis struct {
+	Regulation   string `json:"regulation"`
+	Number       string `json:"number"`
+	Locator      string `json:"locator"`
+	Summary      string `json:"summary"`
+	VersionID    string `json:"version_id"`
+	ReviewStatus string `json:"review_status"`
+}
+
+// PublicViolation adalah proyeksi jenis dugaan untuk form publik (R14).
+// Tanpa field internal (source_status, document_sha256) dan memuat
+// review_status agar FE dapat menampilkan badge persetujuan unit hukum.
+type PublicViolation struct {
+	ID          string           `json:"id"`
+	Label       string           `json:"label"`
+	Description string           `json:"description"`
+	LegalBasis  PublicLegalBasis `json:"legal_basis"`
+}
+
+// PublicViolations mengembalikan katalog publik jenis dugaan kekerasan.
+func (s *Service) PublicViolations(ctx context.Context) ([]PublicViolation, error) {
+	violations, err := s.Violations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]PublicViolation, 0, len(violations))
+	for _, v := range violations {
+		items = append(items, PublicViolation{
+			ID:          v.ID,
+			Label:       v.Label,
+			Description: v.Description,
+			LegalBasis: PublicLegalBasis{
+				Regulation:   v.RegulationTitle,
+				Number:       v.RegulationNumber,
+				Locator:      v.Clause.Locator,
+				Summary:      v.Clause.Summary,
+				VersionID:    v.VersionID,
+				ReviewStatus: v.ReviewStatus,
+			},
+		})
 	}
 	return items, nil
 }

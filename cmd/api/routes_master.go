@@ -10,14 +10,19 @@ import (
 // registerMasterRoutes memasang endpoint baca master regulasi (schema
 // ppkpt_master). Read-only dan hanya untuk petugas terautentikasi.
 //
-// TODO(Fase 2): pindahkan pivot jenis dugaan laporan ke ppkpt_master.violations
-// (#2/#5). Tabel lama violation_types sengaja tidak dihapus.
+// Pivot jenis dugaan laporan sudah dipindahkan ke ppkpt_master.violations
+// (#2/#5, migrasi 0009). Tabel lama violation_types sengaja tidak dihapus.
 func registerMasterRoutes(mux *http.ServeMux, deps Dependencies) {
+	handler := master.NewHandler(master.NewService(deps.Pool))
+
+	// Katalog publik untuk form pelaporan portal (R14): pelapor tidak punya
+	// sesi. Didaftarkan sebelum guard auth agar tidak ikut hilang saat layanan
+	// auth tidak tersedia.
+	mux.Handle("GET /api/public/violations", http.HandlerFunc(handler.PublicViolations))
+
 	if deps.Auth == nil {
 		return
 	}
-
-	handler := master.NewHandler(master.NewService(deps.Pool))
 
 	mux.Handle("GET /api/master/regulations",
 		deps.Auth.Protect(auth.PermMasterView, http.HandlerFunc(handler.Regulations)))

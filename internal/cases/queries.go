@@ -21,10 +21,9 @@ SELECT r.id, r.case_number, r.channel, r.status, r.case_condition,
        r.assigned_to, u.name,
        r.review_due_at, r.exam_due_at, r.created_at,
        COALESCE((
-           SELECT array_agg(vt.code::text ORDER BY vt.code)
-           FROM report_violation_types rvt
-           JOIN violation_types vt ON vt.id = rvt.violation_type_id
-           WHERE rvt.report_id = r.id
+           SELECT array_agg(rv.violation_id ORDER BY rv.violation_id)
+           FROM report_violations rv
+           WHERE rv.report_id = r.id
        ), '{}'::text[]) AS violation_types,
        c.result, c.submission_status, c.submitted_at,
        d.decision_type, d.decided_at,
@@ -95,18 +94,17 @@ func (s *Service) loadAccessWith(ctx context.Context, q db.DBTX, reportID int64)
 const satgasDetailSQL = `
 SELECT r.id, r.case_number, r.channel, COALESCE(r.referral_unit, ''),
        r.status, r.case_condition, r.reporter_confidential, r.reporter_is_victim,
-       r.chronology, COALESCE(r.additional_description, ''),
+       COALESCE(r.chronology, ''), COALESCE(r.additional_description, ''),
        r.reported_elsewhere, COALESCE(r.reported_to, ''),
-       COALESCE(r.efforts_made, ''), COALESCE(r.expectation, ''),
+       COALESCE(r.expectation, ''),
        r.assigned_to, u.name, r.entered_by, eu.name,
        r.received_at, r.review_started_at, r.review_due_at,
        r.exam_started_at, r.exam_due_at, r.closed_at,
        r.created_at, r.updated_at,
        COALESCE((
-           SELECT array_agg(vt.code::text ORDER BY vt.code)
-           FROM report_violation_types rvt
-           JOIN violation_types vt ON vt.id = rvt.violation_type_id
-           WHERE rvt.report_id = r.id
+           SELECT array_agg(rv.violation_id ORDER BY rv.violation_id)
+           FROM report_violations rv
+           WHERE rv.report_id = r.id
        ), '{}'::text[]) AS violation_types,
        c.result, c.submission_status, c.summary, c.submitted_at
 FROM reports r
@@ -128,7 +126,6 @@ type satgasDetailRow struct {
 	AdditionalDescription string
 	ReportedElsewhere     bool
 	ReportedTo            string
-	EffortsMade           string
 	Expectation           string
 	AssignedID            *int64
 	AssignedName          *string
@@ -164,7 +161,6 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 		&row.AdditionalDescription,
 		&row.ReportedElsewhere,
 		&row.ReportedTo,
-		&row.EffortsMade,
 		&row.Expectation,
 		&row.AssignedID,
 		&row.AssignedName,
@@ -204,7 +200,6 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 		AdditionalDescription: row.AdditionalDescription,
 		ReportedElsewhere:     row.ReportedElsewhere,
 		ReportedTo:            row.ReportedTo,
-		EffortsMade:           row.EffortsMade,
 		Expectation:           row.Expectation,
 		AssignedTo:            assignee(row.AssignedID, row.AssignedName),
 		EnteredBy:             assignee(row.EnteredID, row.EnteredName),
@@ -233,6 +228,18 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 		return nil, err
 	}
 	detail.Incidents, err = s.loadIncidents(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	detail.EvidenceLinks, err = s.loadEvidenceLinks(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	detail.Witnesses, err = s.loadWitnesses(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	detail.LegalBasis, err = s.loadLegalBasis(ctx, reportID)
 	if err != nil {
 		return nil, err
 	}
@@ -324,10 +331,9 @@ const officialDetailSQL = `
 SELECT r.id, r.case_number, r.channel, r.status,
        r.assigned_to, u.name, r.created_at,
        COALESCE((
-           SELECT array_agg(vt.code::text ORDER BY vt.code)
-           FROM report_violation_types rvt
-           JOIN violation_types vt ON vt.id = rvt.violation_type_id
-           WHERE rvt.report_id = r.id
+           SELECT array_agg(rv.violation_id ORDER BY rv.violation_id)
+           FROM report_violations rv
+           WHERE rv.report_id = r.id
        ), '{}'::text[]) AS violation_types,
        EXISTS (SELECT 1 FROM verifications v WHERE v.report_id = r.id) AS verified,
        c.result, c.submission_status, c.summary, c.submitted_at
@@ -499,6 +505,102 @@ func (s *Service) loadIncidents(ctx context.Context, reportID int64) ([]Incident
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("cases: iterasi kejadian: %w", err)
+	}
+	return items, nil
+}
+
+const evidenceLinksSQL = `
+SELECT id, url, COALESCE(note, '')
+FROM report_evidence_links
+WHERE report_id = $1
+ORDER BY id`
+
+func (s *Service) loadEvidenceLinks(ctx context.Context, reportID int64) ([]EvidenceLinkView, error) {
+	rows, err := s.pool.Query(ctx, evidenceLinksSQL, reportID)
+	if err != nil {
+		return nil, fmt.Errorf("cases: baca tautan bukti: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]EvidenceLinkView, 0, 4)
+	for rows.Next() {
+		var item EvidenceLinkView
+		if err := rows.Scan(&item.ID, &item.URL, &item.Note); err != nil {
+			return nil, fmt.Errorf("cases: baca tautan bukti: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cases: iterasi tautan bukti: %w", err)
+	}
+	return items, nil
+}
+
+const witnessesSQL = `
+SELECT id, name, COALESCE(contact, ''), COALESCE(involvement, ''), COALESCE(note, '')
+FROM report_witnesses
+WHERE report_id = $1
+ORDER BY id`
+
+func (s *Service) loadWitnesses(ctx context.Context, reportID int64) ([]WitnessView, error) {
+	rows, err := s.pool.Query(ctx, witnessesSQL, reportID)
+	if err != nil {
+		return nil, fmt.Errorf("cases: baca saksi: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]WitnessView, 0, 4)
+	for rows.Next() {
+		var item WitnessView
+		if err := rows.Scan(&item.ID, &item.Name, &item.Contact, &item.Involvement, &item.Note); err != nil {
+			return nil, fmt.Errorf("cases: baca saksi: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cases: iterasi saksi: %w", err)
+	}
+	return items, nil
+}
+
+const legalBasisSQL = `
+SELECT v.id, COALESCE(v.label, ''),
+       r.id, COALESCE(r.title, ''), COALESCE(r.number, ''),
+       COALESCE(c.locator, ''), COALESCE(c.summary, ''),
+       ver.id, COALESCE(ver.review_status, '')
+FROM report_violations rv
+JOIN ppkpt_master.violations v ON v.id = rv.violation_id
+JOIN ppkpt_master.clauses c ON c.id = v.clause_id
+JOIN ppkpt_master.versions ver ON ver.id = c.version_id
+JOIN ppkpt_master.regulations r ON r.id = ver.regulation_id
+WHERE rv.report_id = $1
+ORDER BY v.id`
+
+// loadLegalBasis menyusun landasan hukum per jenis dugaan kasus (#1) dari
+// master. Versi regulasi yang dipakai ikut dikirim agar keputusan Fase 3 dapat
+// menyimpan versi yang berlaku saat itu.
+func (s *Service) loadLegalBasis(ctx context.Context, reportID int64) ([]LegalBasisView, error) {
+	rows, err := s.pool.Query(ctx, legalBasisSQL, reportID)
+	if err != nil {
+		return nil, fmt.Errorf("cases: baca landasan hukum: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]LegalBasisView, 0, 2)
+	for rows.Next() {
+		var item LegalBasisView
+		if err := rows.Scan(
+			&item.ViolationID, &item.Violation,
+			&item.RegulationID, &item.Regulation, &item.Number,
+			&item.Locator, &item.Summary,
+			&item.VersionID, &item.ReviewStatus,
+		); err != nil {
+			return nil, fmt.Errorf("cases: baca landasan hukum: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cases: iterasi landasan hukum: %w", err)
 	}
 	return items, nil
 }

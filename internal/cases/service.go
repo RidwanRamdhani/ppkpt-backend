@@ -145,9 +145,8 @@ func (s *Service) List(ctx context.Context, actor Actor, f Filter) (ListPage, er
 	}
 	if f.ViolationType != "" {
 		add(`EXISTS (
-			SELECT 1 FROM report_violation_types rvt
-			JOIN violation_types vt ON vt.id = rvt.violation_type_id
-			WHERE rvt.report_id = r.id AND vt.code = $%d)`, f.ViolationType)
+			SELECT 1 FROM report_violations rv
+			WHERE rv.report_id = r.id AND rv.violation_id = $%d)`, f.ViolationType)
 	}
 	if f.Channel != "" {
 		add("r.channel = $%d", f.Channel)
