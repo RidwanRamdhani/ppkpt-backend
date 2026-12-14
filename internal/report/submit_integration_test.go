@@ -135,7 +135,9 @@ func TestIntegrasiSubmitReport(t *testing.T) {
 		"korban":   `SELECT count(*) FROM parties WHERE report_id = $1 AND party_type = 'KORBAN'`,
 		"terlapor": `SELECT count(*) FROM parties WHERE report_id = $1 AND party_type = 'TERLAPOR'`,
 		"kejadian": `SELECT count(*) FROM incidents WHERE report_id = $1`,
-		"jenis":    `SELECT count(*) FROM report_violation_types WHERE report_id = $1`,
+		"jenis":    `SELECT count(*) FROM report_violations WHERE report_id = $1`,
+		"tautan":   `SELECT count(*) FROM report_evidence_links WHERE report_id = $1`,
+		"saksi":    `SELECT count(*) FROM report_witnesses WHERE report_id = $1`,
 		"bukti":    `SELECT count(*) FROM evidences WHERE report_id = $1 AND category = 'BUKTI'`,
 	}
 	for name, q := range queries {
@@ -145,7 +147,10 @@ func TestIntegrasiSubmitReport(t *testing.T) {
 		}
 		counts[name] = n
 	}
-	want := map[string]int{"korban": 1, "terlapor": 1, "kejadian": 1, "jenis": 1, "bukti": 1}
+	want := map[string]int{
+		"korban": 1, "terlapor": 1, "kejadian": 1, "jenis": 1,
+		"tautan": 1, "saksi": 1, "bukti": 1,
+	}
 	for name, expected := range want {
 		if counts[name] != expected {
 			t.Errorf("jumlah %s = %d, ingin %d", name, counts[name], expected)
@@ -233,7 +238,7 @@ func TestIntegrasiSubmitInvalidTidakMenyisakanData(t *testing.T) {
 	}
 
 	req := validRequest()
-	req.Chronology = ""
+	req.ViolationTypes = []string{"PENIPUAN"}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)

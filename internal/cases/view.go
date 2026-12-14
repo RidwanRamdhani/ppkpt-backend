@@ -175,6 +175,37 @@ type StatusHistoryView struct {
 	ChangedAt  time.Time `json:"changed_at"`
 }
 
+// EvidenceLinkView adalah satu tautan bukti (#4).
+type EvidenceLinkView struct {
+	ID   int64  `json:"id"`
+	URL  string `json:"url"`
+	Note string `json:"note"`
+}
+
+// WitnessView adalah saksi yang dicatat pelapor (#18). Data sensitif: hanya
+// dikembalikan pada proyeksi Satgas, tidak pada Pejabat.
+type WitnessView struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Contact     string `json:"contact"`
+	Involvement string `json:"involvement"`
+	Note        string `json:"note"`
+}
+
+// LegalBasisView adalah landasan hukum per jenis dugaan yang dipilih kasus
+// (#1). Mengikuti pasal master yang tertaut ke jenis tersebut.
+type LegalBasisView struct {
+	ViolationID  string `json:"violation_id"`
+	Violation    string `json:"violation"`
+	RegulationID string `json:"regulation_id"`
+	Regulation   string `json:"regulation"`
+	Number       string `json:"number"`
+	Locator      string `json:"locator"`
+	Summary      string `json:"summary"`
+	VersionID    string `json:"version_id"`
+	ReviewStatus string `json:"review_status"`
+}
+
 // SatgasDetail adalah respons detail kasus untuk Satgas. Data pihak dan isi
 // laporan boleh ada di sini karena pemanggilnya anggota Satgas; identitas
 // pelapor tetap disamarkan bila kasus rahasia dan pemanggil bukan PJ.
@@ -191,7 +222,6 @@ type SatgasDetail struct {
 	AdditionalDescription string                  `json:"additional_description"`
 	ReportedElsewhere     bool                    `json:"reported_elsewhere"`
 	ReportedTo            string                  `json:"reported_to"`
-	EffortsMade           string                  `json:"efforts_made"`
 	Expectation           string                  `json:"expectation"`
 	AssignedTo            *Assignee               `json:"assigned_to"`
 	EnteredBy             *Assignee               `json:"entered_by"`
@@ -205,6 +235,9 @@ type SatgasDetail struct {
 	UpdatedAt             time.Time               `json:"updated_at"`
 	Deadline              *DeadlineView           `json:"deadline"`
 	ViolationTypes        []string                `json:"violation_types"`
+	LegalBasis            []LegalBasisView        `json:"legal_basis"`
+	EvidenceLinks         []EvidenceLinkView      `json:"evidence_links"`
+	Witnesses             []WitnessView           `json:"witnesses"`
 	Reporter              *ReporterView           `json:"reporter"`
 	Parties               []PartyView             `json:"parties"`
 	Incidents             []IncidentView          `json:"incidents"`

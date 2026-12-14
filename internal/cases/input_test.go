@@ -35,7 +35,6 @@ func validManualRequest() ManualRequest {
 				Description: "Kejadian uji",
 			}},
 			ViolationTypes: []string{"PERUNDUNGAN"},
-			Chronology:     "Kronologi input manual.",
 		},
 		Channel:     "hotline",
 		ReceivedAt:  "2026-11-20",
@@ -150,13 +149,13 @@ func TestManualRequestMengumpulkanSemuaError(t *testing.T) {
 	req := validManualRequest()
 	req.Channel = ""
 	req.Reporter.Name = ""
-	req.Chronology = ""
+	req.ViolationTypes = nil
 
 	_, appErr := req.Validate(manualNow())
 	if appErr == nil {
 		t.Fatal("ingin error validasi")
 	}
-	for _, field := range []string{"channel", "reporter.name", "chronology"} {
+	for _, field := range []string{"channel", "reporter.name", "violation_types"} {
 		if appErr.Fields[field] == "" {
 			t.Errorf("field %q tidak ada di %+v", field, appErr.Fields)
 		}

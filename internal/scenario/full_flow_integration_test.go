@@ -346,8 +346,10 @@ func portalPayload() report.SubmitRequest {
 			Location:    "Gedung A",
 			Description: "Kejadian pada skenario penuh.",
 		}},
-		ViolationTypes:     []string{"PERUNDUNGAN"},
-		Chronology:         "Kronologi skenario penuh untuk pengujian integrasi.",
+		ViolationTypes: []string{"PERUNDUNGAN"},
+		EvidenceLinks: []report.EvidenceLinkRequest{
+			{URL: "https://youtu.be/skenario", Note: "Rekaman skenario"},
+		},
 		ReportedElsewhere:  false,
 		Consent:            true,
 		ConsentTextVersion: "1.0",

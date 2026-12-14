@@ -156,7 +156,7 @@ func TestHandlerSubmitSuccess(t *testing.T) {
 	cap := &fakeCaptcha{}
 	h := report.NewHandler(sub, cap, &fakeLimiter{allow: true}, nil, 1<<20)
 
-	req := newMultipartRequest(t, `{"chronology":"x"}`, "token-uji",
+	req := newMultipartRequest(t, `{"additional_description":"x"}`, "token-uji",
 		[]upload{{name: "bukti.png", content: pngContent()}})
 	rec := httptest.NewRecorder()
 
@@ -176,7 +176,7 @@ func TestHandlerSubmitSuccess(t *testing.T) {
 	if sub.calls != 1 {
 		t.Fatalf("Submit dipanggil %d kali, ingin 1", sub.calls)
 	}
-	if sub.req.Chronology != "x" {
+	if sub.req.AdditionalDescription != "x" {
 		t.Errorf("payload tidak diteruskan: %+v", sub.req)
 	}
 	if len(sub.files) != 1 {
@@ -312,7 +312,7 @@ func TestHandlerRejectsOversizedBody(t *testing.T) {
 	sub := &fakeBackend{}
 	h := report.NewHandler(sub, nil, nil, nil, 128)
 
-	payload := `{"chronology":"` + string(bytes.Repeat([]byte("a"), 512)) + `"}`
+	payload := `{"additional_description":"` + string(bytes.Repeat([]byte("a"), 512)) + `"}`
 
 	rec := httptest.NewRecorder()
 	h.Submit(rec, newMultipartRequest(t, payload, "", nil))

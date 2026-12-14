@@ -184,8 +184,8 @@ func (e *integrationEnv) report(seed reportSeed) int64 {
 	}
 
 	if _, err := e.pool.Exec(ctx, `
-		INSERT INTO report_violation_types (report_id, violation_type_id)
-		SELECT $1, id FROM violation_types WHERE code = $2`, id, seed.violation,
+		INSERT INTO report_violations (report_id, violation_id)
+		VALUES ($1, $2)`, id, seed.violation,
 	); err != nil {
 		e.t.Fatalf("buat jenis dugaan: %v", err)
 	}
@@ -279,7 +279,6 @@ func TestIntegrasiInputManual(t *testing.T) {
 				Description: "Kejadian input manual",
 			}},
 			ViolationTypes: []string{"PERUNDUNGAN"},
-			Chronology:     "Kronologi input manual.",
 		},
 		Channel:      "RUJUKAN",
 		ReferralUnit: "Layanan Psikologi",
@@ -363,7 +362,7 @@ func TestIntegrasiInputManual(t *testing.T) {
 	}{
 		{`SELECT count(*) FROM parties WHERE report_id = $1`, 2},
 		{`SELECT count(*) FROM incidents WHERE report_id = $1`, 1},
-		{`SELECT count(*) FROM report_violation_types WHERE report_id = $1`, 1},
+		{`SELECT count(*) FROM report_violations WHERE report_id = $1`, 1},
 		{`SELECT count(*) FROM status_history WHERE report_id = $1 AND from_status IS NULL AND to_status = 'DILAPORKAN'`, 1},
 		{`SELECT count(*) FROM audit_logs WHERE action = 'CASE_CREATED' AND entity = 'report' AND entity_id = $1`, 1},
 	}
@@ -986,6 +985,40 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		}
 	})
 
+	t.Run("detail memuat kejadian, tautan, saksi, dan landasan hukum", func(t *testing.T) {
+		if _, err := e.pool.Exec(ctx, `
+			INSERT INTO report_evidence_links (report_id, url, note)
+			VALUES ($1, 'https://youtu.be/uji', 'Rekaman uji')`, submitted); err != nil {
+			t.Fatalf("buat tautan: %v", err)
+		}
+		if _, err := e.pool.Exec(ctx, `
+			INSERT INTO report_witnesses (report_id, name, contact, involvement)
+			VALUES ($1, $2, '081200000000', 'Melihat langsung')`, submitted, "Saksi-"+e.prefix); err != nil {
+			t.Fatalf("buat saksi: %v", err)
+		}
+
+		view, err := e.svc.Detail(ctx, cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas}, submitted, "")
+		if err != nil {
+			t.Fatalf("Detail: %v", err)
+		}
+		detail := view.(*cases.SatgasDetail)
+		if len(detail.Incidents) == 0 {
+			t.Error("kejadian tidak dikembalikan di detail (sumber kronologi R16)")
+		}
+		if len(detail.EvidenceLinks) != 1 || detail.EvidenceLinks[0].URL != "https://youtu.be/uji" {
+			t.Errorf("tautan bukti = %+v", detail.EvidenceLinks)
+		}
+		if len(detail.Witnesses) != 1 || detail.Witnesses[0].Name != "Saksi-"+e.prefix {
+			t.Errorf("saksi = %+v", detail.Witnesses)
+		}
+		if len(detail.LegalBasis) != 1 || detail.LegalBasis[0].Locator == "" {
+			t.Errorf("landasan hukum = %+v", detail.LegalBasis)
+		}
+		if detail.LegalBasis[0].ReviewStatus == "" || detail.LegalBasis[0].VersionID == "" {
+			t.Errorf("landasan hukum tidak menyertakan status/versi: %+v", detail.LegalBasis[0])
+		}
+	})
+
 	t.Run("Pejabat ditolak sebelum kesimpulan diajukan", func(t *testing.T) {
 		_, err := e.svc.Detail(ctx, cases.Actor{UserID: e.pejabat, Role: auth.RolePejabat}, confidential, "")
 		appErrStatus(t, err, 403)
@@ -1014,6 +1047,7 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 			"KORBAN-" + e.prefix,
 			"TERLAPOR-" + e.prefix,
 			`"chronology"`, `"parties"`, `"reporter"`,
+			`"witnesses"`, `"timeline"`, `"evidence_links"`,
 		} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("detail Pejabat membocorkan %q: %s", forbidden, body)

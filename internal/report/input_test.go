@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -50,8 +51,13 @@ func validRequest() report.SubmitRequest {
 			Location:    "Gedung A",
 			Description: "Kejadian uji",
 		}},
-		ViolationTypes:     []string{"PERUNDUNGAN"},
-		Chronology:         "Kronologi untuk pengujian.",
+		ViolationTypes: []string{"PERUNDUNGAN"},
+		EvidenceLinks: []report.EvidenceLinkRequest{
+			{URL: "https://youtu.be/contoh", Note: "Rekaman kejadian"},
+		},
+		Witnesses: []report.WitnessRequest{
+			{Name: "Saksi Uji", Contact: "081211112222", Involvement: "Melihat kejadian"},
+		},
 		ReportedElsewhere:  false,
 		Consent:            true,
 		ConsentTextVersion: "1.0",
@@ -113,11 +119,76 @@ func TestValidateReportsAllInvalidFields(t *testing.T) {
 	req := validRequest()
 	req.Reporter.Name = ""
 	req.Reporter.Email = "bukan-email"
-	req.Chronology = ""
 	req.Consent = false
 
 	_, appErr := req.Validate(fixedNow())
-	requireFields(t, appErr, "reporter.name", "reporter.email", "chronology", "consent")
+	requireFields(t, appErr, "reporter.name", "reporter.email", "consent")
+}
+
+// TestValidateLegacyViolationAlias memastikan R15: kode tabel lama diterima
+// dan dinormalisasi ke ID master.
+func TestValidateLegacyViolationAlias(t *testing.T) {
+	req := validRequest()
+	req.ViolationTypes = []string{"DISKRIMINASI_INTOLERANSI", "KEBIJAKAN_KEKERASAN"}
+
+	sub, appErr := req.Validate(fixedNow())
+	if appErr != nil {
+		t.Fatalf("Validate = %v (fields: %v), ingin valid", appErr, appErr.Fields)
+	}
+	want := []string{"DISKRIMINASI", "KEBIJAKAN"}
+	if len(sub.ViolationTypes) != len(want) || sub.ViolationTypes[0] != want[0] || sub.ViolationTypes[1] != want[1] {
+		t.Errorf("alias tidak dinormalkan: %v", sub.ViolationTypes)
+	}
+}
+
+func TestValidateEvidenceLinks(t *testing.T) {
+	cases := []struct {
+		url    string
+		fields []string
+	}{
+		{url: "https://youtu.be/abc", fields: nil},
+		{url: "http://contoh.test/video.mp4", fields: nil},
+		{url: "ftp://contoh.test/video.mp4", fields: []string{"evidence_links[0].url"}},
+		{url: "javascript:alert(1)", fields: []string{"evidence_links[0].url"}},
+		{url: "contoh.test/video", fields: []string{"evidence_links[0].url"}},
+		{url: "https://contoh.test/a b", fields: []string{"evidence_links[0].url"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.url, func(t *testing.T) {
+			req := validRequest()
+			req.EvidenceLinks = []report.EvidenceLinkRequest{{URL: tc.url}}
+			_, appErr := req.Validate(fixedNow())
+			if len(tc.fields) == 0 {
+				if appErr != nil {
+					t.Fatalf("Validate = %v (fields: %v), ingin valid", appErr, appErr.Fields)
+				}
+				return
+			}
+			requireFields(t, appErr, tc.fields...)
+		})
+	}
+}
+
+// TestValidateIgnoresLegacyFields memastikan bundle lama yang masih mengirim
+// chronology/efforts_made/timeline tidak ditolak 422 saat rollout (R16/#6).
+func TestValidateIgnoresLegacyFields(t *testing.T) {
+	req := validRequest()
+	req.Chronology = "Kronologi teks lama"
+	req.EffortsMade = "Upaya lama"
+	req.Timeline = []json.RawMessage{json.RawMessage(`{"date":"2026-09-01","description":"lama"}`)}
+
+	if _, appErr := req.Validate(fixedNow()); appErr != nil {
+		t.Fatalf("Validate = %v (fields: %v), ingin valid", appErr, appErr.Fields)
+	}
+}
+
+func TestValidateWitnessNameRequired(t *testing.T) {
+	req := validRequest()
+	req.Witnesses = []report.WitnessRequest{{Name: "   ", Contact: "0812"}}
+
+	_, appErr := req.Validate(fixedNow())
+	requireFields(t, appErr, "witnesses[0].name")
 }
 
 func TestValidateCases(t *testing.T) {

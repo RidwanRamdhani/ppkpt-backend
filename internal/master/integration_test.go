@@ -73,6 +73,23 @@ func TestIntegrasiMasterSeed(t *testing.T) {
 	if violations[0].Clause.Locator == "" {
 		t.Error("jenis kekerasan tidak menyertakan pasal")
 	}
+	if violations[0].RegulationTitle == "" || violations[0].VersionID == "" {
+		t.Error("jenis kekerasan tidak menyertakan konteks regulasi (#1)")
+	}
+
+	public, err := svc.PublicViolations(ctx)
+	if err != nil {
+		t.Fatalf("PublicViolations: %v", err)
+	}
+	if len(public) != 6 {
+		t.Errorf("katalog publik = %d, ingin 6", len(public))
+	}
+	if public[0].LegalBasis.Locator == "" || public[0].LegalBasis.ReviewStatus == "" {
+		t.Errorf("landasan hukum publik tidak lengkap: %+v", public[0])
+	}
+	if public[0].Label == "" || public[0].Description == "" {
+		t.Errorf("label/deskripsi publik kosong: %+v", public[0])
+	}
 
 	mitigating, err := svc.Factors(ctx, "MITIGATING")
 	if err != nil || len(mitigating) == 0 {

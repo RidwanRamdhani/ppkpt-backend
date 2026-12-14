@@ -44,10 +44,9 @@ const decisionViewSQL = `
 SELECT r.id, r.case_number, r.channel, r.status, r.created_at,
        r.assigned_to, u.name, c.submitted_at,
        COALESCE((
-           SELECT array_agg(vt.code::text ORDER BY vt.code)
-           FROM report_violation_types rvt
-           JOIN violation_types vt ON vt.id = rvt.violation_type_id
-           WHERE rvt.report_id = r.id
+           SELECT array_agg(rv.violation_id ORDER BY rv.violation_id)
+           FROM report_violations rv
+           WHERE rv.report_id = r.id
        ), '{}'::text[]) AS violation_types
 FROM reports r
 LEFT JOIN users u ON u.id = r.assigned_to

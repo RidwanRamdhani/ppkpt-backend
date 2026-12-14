@@ -166,8 +166,8 @@ func (e *integrationEnv) report(seed reportSeed) int64 {
 	}
 
 	if _, err := e.pool.Exec(ctx, `
-		INSERT INTO report_violation_types (report_id, violation_type_id)
-		SELECT $1, id FROM violation_types WHERE code = $2`, id, seed.violation,
+		INSERT INTO report_violations (report_id, violation_id)
+		VALUES ($1, $2)`, id, seed.violation,
 	); err != nil {
 		e.t.Fatalf("buat jenis dugaan: %v", err)
 	}
