@@ -51,6 +51,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	registerCaseRoutes(mux, deps)
 	registerReviewRoutes(mux, deps)
 	registerReferralRoutes(mux, deps)
+	registerAnalysisRoutes(mux, deps)
 	registerDecisionRoutes(mux, deps)
 	registerDashboardRoutes(mux, deps)
 	registerAdminRoutes(mux, deps)

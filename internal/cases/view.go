@@ -3,6 +3,7 @@ package cases
 import (
 	"time"
 
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/analysis"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/referral"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/review"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
@@ -141,8 +142,10 @@ type VerificationView struct {
 // RecommendationView adalah satu rekomendasi pada kesimpulan kasus.
 type RecommendationView struct {
 	ID          int64  `json:"id"`
-	Category    string `json:"category"`
-	Severity    string `json:"severity"`
+	FollowupID  string `json:"followup_id,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Severity    string `json:"severity,omitempty"`
 	Description string `json:"description"`
 }
 
@@ -248,6 +251,7 @@ type SatgasDetail struct {
 	Referrals             []referral.ReferralView `json:"referrals"`
 	Recoveries            []referral.RecoveryView `json:"recoveries"`
 	Recommendations       []RecommendationView    `json:"recommendations"`
+	Analyses              []analysis.AnalysisView `json:"analyses"`
 	Decision              *DecisionDetail         `json:"decision"`
 	Deliveries            []DeliveryView          `json:"deliveries"`
 	StatusHistory         []StatusHistoryView     `json:"status_history"`
@@ -259,7 +263,6 @@ type SatgasDetail struct {
 	CanExamine            bool                    `json:"can_examine"`
 	CanSetCondition       bool                    `json:"can_set_condition"`
 	CanRefer              bool                    `json:"can_refer"`
-	CanRecordRecovery     bool                    `json:"can_record_recovery"`
 	CanWriteConclusion    bool                    `json:"can_write_conclusion"`
 	CanSubmitConclusion   bool                    `json:"can_submit_conclusion"`
 	CanRecordDelivery     bool                    `json:"can_record_delivery"`

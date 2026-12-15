@@ -20,14 +20,15 @@ type CloseResult struct {
 }
 
 // checkClosePrerequisites memeriksa syarat penutupan kasus (FR-40/FR-41):
-// keputusan SANKSI harus sudah memasuki PEMANTAUAN dan memiliki penyampaian
-// hasil; keputusan TIDAK_TERBUKTI harus memiliki penyampaian dengan pemulihan
-// nama baik (BRU-05).
+// keputusan SANKSI dapat ditutup dari KEPUTUSAN (revisi #19/R17) atau
+// PEMANTAUAN (status legasi) setelah memiliki penyampaian hasil; keputusan
+// TIDAK_TERBUKTI harus memiliki penyampaian dengan pemulihan nama baik
+// (BRU-05).
 func checkClosePrerequisites(decisionType, status string, hasDelivery, hasRestored bool) error {
 	switch decisionType {
 	case decisionSanksi:
-		if status != string(workflow.Pemantauan) {
-			return httpx.ErrConflict("Kasus bersanksi hanya dapat ditutup setelah memasuki tahap PEMANTAUAN.")
+		if status != string(workflow.Keputusan) && status != string(workflow.Pemantauan) {
+			return httpx.ErrConflict("Kasus bersanksi hanya dapat ditutup setelah keputusan dicatat.")
 		}
 		if !hasDelivery {
 			return httpx.ErrConflict("Catat minimal satu penyampaian hasil sebelum menutup kasus.")

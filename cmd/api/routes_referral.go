@@ -24,6 +24,4 @@ func registerReferralRoutes(mux *http.ServeMux, deps Dependencies) {
 		deps.Auth.Protect(auth.PermCaseReferral, http.HandlerFunc(handler.CreateReferral)))
 	mux.Handle("PUT /api/cases/{id}/referrals/{rid}",
 		deps.Auth.Protect(auth.PermCaseReferral, http.HandlerFunc(handler.UpdateReferral)))
-	mux.Handle("POST /api/cases/{id}/recovery",
-		deps.Auth.Protect(auth.PermCaseRecovery, http.HandlerFunc(handler.RecordRecovery)))
 }

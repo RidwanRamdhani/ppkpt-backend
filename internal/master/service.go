@@ -62,6 +62,20 @@ type Violation struct {
 	ReviewStatus           string `json:"review_status"`
 }
 
+// EthicsViolation adalah unsur pelanggaran jalur Kode Etik pada master.
+type EthicsViolation struct {
+	ID               string `json:"id"`
+	EthicsLevel      string `json:"ethics_level"`
+	Label            string `json:"label"`
+	Track            string `json:"track"`
+	Clause           Clause `json:"clause"`
+	RegulationID     string `json:"regulation_id"`
+	RegulationNumber string `json:"regulation_number"`
+	RegulationTitle  string `json:"regulation_title"`
+	VersionID        string `json:"version_id"`
+	ReviewStatus     string `json:"review_status"`
+}
+
 // Factor adalah faktor meringankan/ memberatkan.
 type Factor struct {
 	ID               string `json:"id"`
@@ -239,6 +253,43 @@ func (s *Service) PublicViolations(ctx context.Context) ([]PublicViolation, erro
 				ReviewStatus: v.ReviewStatus,
 			},
 		})
+	}
+	return items, nil
+}
+
+// EthicsViolations mengembalikan unsur pelanggaran jalur Kode Etik beserta
+// pasal dan konteks regulasinya (dipakai wizard analisis Fase 3).
+func (s *Service) EthicsViolations(ctx context.Context) ([]EthicsViolation, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.id, COALESCE(e.ethics_level, ''), COALESCE(e.label, ''), COALESCE(e.track, ''),
+		       c.id, COALESCE(c.locator, ''), COALESCE(c.summary, ''), COALESCE(c.kind, ''),
+		       r.id, COALESCE(r.number, ''), COALESCE(r.title, ''),
+		       ver.id, COALESCE(ver.review_status, '')
+		FROM ppkpt_master.ethics_violations e
+		JOIN ppkpt_master.clauses c ON c.id = e.clause_id
+		JOIN ppkpt_master.versions ver ON ver.id = c.version_id
+		JOIN ppkpt_master.regulations r ON r.id = ver.regulation_id
+		ORDER BY e.id`)
+	if err != nil {
+		return nil, fmt.Errorf("master: baca unsur kode etik: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]EthicsViolation, 0, 8)
+	for rows.Next() {
+		var item EthicsViolation
+		if err := rows.Scan(
+			&item.ID, &item.EthicsLevel, &item.Label, &item.Track,
+			&item.Clause.ID, &item.Clause.Locator, &item.Clause.Summary, &item.Clause.Kind,
+			&item.RegulationID, &item.RegulationNumber, &item.RegulationTitle,
+			&item.VersionID, &item.ReviewStatus,
+		); err != nil {
+			return nil, fmt.Errorf("master: baca unsur kode etik: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("master: iterasi unsur kode etik: %w", err)
 	}
 	return items, nil
 }

@@ -28,6 +28,8 @@ func registerMasterRoutes(mux *http.ServeMux, deps Dependencies) {
 		deps.Auth.Protect(auth.PermMasterView, http.HandlerFunc(handler.Regulations)))
 	mux.Handle("GET /api/master/violations",
 		deps.Auth.Protect(auth.PermMasterView, http.HandlerFunc(handler.Violations)))
+	mux.Handle("GET /api/master/ethics-violations",
+		deps.Auth.Protect(auth.PermMasterView, http.HandlerFunc(handler.EthicsViolations)))
 	mux.Handle("GET /api/master/factors",
 		deps.Auth.Protect(auth.PermMasterView, http.HandlerFunc(handler.Factors)))
 	mux.Handle("GET /api/master/sanctions",

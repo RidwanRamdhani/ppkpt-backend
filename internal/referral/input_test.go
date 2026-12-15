@@ -149,39 +149,6 @@ func TestReferralUpdateValidate(t *testing.T) {
 	}
 }
 
-func TestRecoveryValidate(t *testing.T) {
-	now := fixedNow()
-	valid := RecoveryRequest{Type: "EVALUASI", Note: "Evaluasi bulanan", RecordedAt: "2026-11-26"}
-
-	got, appErr := valid.Validate(now)
-	if appErr != nil {
-		t.Fatalf("tidak ingin error: %+v", appErr)
-	}
-	if got.Type != "EVALUASI" || got.Note != "Evaluasi bulanan" {
-		t.Errorf("hasil = %+v", got)
-	}
-
-	tests := []struct {
-		name  string
-		req   RecoveryRequest
-		field string
-	}{
-		{name: "jenis kosong", req: RecoveryRequest{Note: "x", RecordedAt: "2026-11-26"}, field: "type"},
-		{name: "jenis asing", req: RecoveryRequest{Type: "TERAPI", Note: "x", RecordedAt: "2026-11-26"}, field: "type"},
-		{name: "catatan kosong", req: RecoveryRequest{Type: "EVALUASI", RecordedAt: "2026-11-26"}, field: "note"},
-		{name: "tanggal masa depan", req: RecoveryRequest{Type: "EVALUASI", Note: "x", RecordedAt: "2026-11-27"}, field: "recorded_at"},
-		{name: "tanggal tidak valid", req: RecoveryRequest{Type: "EVALUASI", Note: "x", RecordedAt: "besok"}, field: "recorded_at"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, appErr := tt.req.Validate(now)
-			if appErr == nil || appErr.Fields[tt.field] == "" {
-				t.Fatalf("ingin error %s, dapat %+v", tt.field, appErr)
-			}
-		})
-	}
-}
-
 func TestConditionWritable(t *testing.T) {
 	tests := map[string]bool{
 		string(workflow.Dilaporkan):      false,

@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/analysis"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/cases"
@@ -169,6 +170,7 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 		review.Options{ReviewDueDays: 7, ExamDueDays: 30})
 	satgasReview := review.Actor{UserID: satgas, Role: auth.RoleSatgas}
 	if _, err := reviewSvc.SaveReview(ctx, satgasReview, reportID, review.ReviewRequest{
+		Result:            review.ResultDilanjutkan,
 		VictimIdentified:  "Korban teridentifikasi dan bersedia dimintai keterangan.",
 		WitnessIdentified: "Satu saksi sekelas dikonfirmasi.",
 	}, scenarioIP); err != nil {
@@ -203,8 +205,30 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 		t.Fatalf("berkas terunggah = %d, ingin 1", upload.Uploaded)
 	}
 
-	// Tahap 6 — kesimpulan diajukan sehingga kasus masuk tahap rekomendasi
-	// (FR-36/FR-37).
+	// Tahap 5b - analisis per terlapor (Diagram, Fase 3 revisi). Setiap pihak
+	// TERLAPOR wajib dianalisis sebelum kesimpulan dapat disimpan.
+	analysisSvc := analysis.NewService(pool, auditor, logger)
+	satgasAnalysis := analysis.Actor{UserID: satgas, Role: auth.RoleSatgas}
+	terlaporIDs := terlaporParties(t, pool, reportID)
+	if len(terlaporIDs) == 0 {
+		t.Fatal("terlapor tidak ditemukan untuk analisis")
+	}
+	for _, partyID := range terlaporIDs {
+		if _, err := analysisSvc.SaveAnalysis(ctx, satgasAnalysis, reportID, analysis.AnalysisRequest{
+			PartyID:          partyID,
+			Outcome:          analysis.OutcomeTerbukti,
+			Track:            analysis.TrackPPKPT,
+			ViolationID:      "PERUNDUNGAN",
+			SanctionID:       "S001",
+			DeliberationNote: "Musyawarah Satgas: terdakwa terbukti melanggar.",
+			FollowupIDs:      []string{"R04"},
+		}, scenarioIP); err != nil {
+			t.Fatalf("analisis terlapor %d: %v", partyID, err)
+		}
+	}
+
+	// Tahap 6 - kesimpulan diajukan sehingga kasus masuk tahap rekomendasi
+	// (FR-36/FR-37; revisi #20/R19 rekomendasi dari master followups).
 	decisionSvc := decision.NewService(pool, evidenceSvc, auditor, nil, logger)
 	satgasDecision := decision.Actor{UserID: satgas, Role: auth.RoleSatgas}
 	conclusion, err := decisionSvc.SaveConclusion(ctx, satgasDecision, reportID,
@@ -212,7 +236,7 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 			Result:  "TERBUKTI",
 			Summary: "Perbuatan terbukti berdasarkan BAI dan keterangan peserta pemeriksaan.",
 			Recommendations: []decision.RecommendationRequest{
-				{Category: "ADMINISTRATIF", Severity: "SEDANG", Description: "Teguran tertulis"},
+				{FollowupID: "R04"},
 			},
 		}, scenarioIP)
 	if err != nil {
@@ -244,8 +268,8 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 		t.Fatalf("status setelah keputusan = %q, ingin KEPUTUSAN", recorded.Status)
 	}
 
-	// Tahap 8 — penyampaian hasil pertama memindahkan kasus ke pemantauan
-	// (FR-41, temuan #11), lalu PJ menutup kasus (FR-40).
+	// Tahap 8 - penyampaian hasil tidak lagi memindahkan kasus ke PEMANTAUAN
+	// (revisi #19/R17); PJ menutup langsung dari KEPUTUSAN (FR-41/FR-40).
 	delivery, err := decisionSvc.RecordDelivery(ctx, satgasDecision, reportID,
 		decision.DeliveryRequest{
 			DeliveredTo:  "Korban dan pendamping",
@@ -256,8 +280,8 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	if err != nil {
 		t.Fatalf("catat penyampaian: %v", err)
 	}
-	if delivery.Status != "PEMANTAUAN" {
-		t.Fatalf("status setelah penyampaian = %q, ingin PEMANTAUAN", delivery.Status)
+	if delivery.Status != "KEPUTUSAN" {
+		t.Fatalf("status setelah penyampaian = %q, ingin KEPUTUSAN", delivery.Status)
 	}
 	closed, err := decisionSvc.CloseCase(ctx, satgasDecision, reportID, scenarioIP)
 	if err != nil {
@@ -266,16 +290,24 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	if closed.Status != "SELESAI" || closed.ClosedAt == nil {
 		t.Fatalf("penutupan = %+v", closed)
 	}
+	// Revisi #22: setelah selesai, progress bar harus 100% (tahap final).
+	finalDetail, err := casesSvc.Detail(ctx, satgasCase, reportID, scenarioIP)
+	if err != nil {
+		t.Fatalf("detail setelah tutup: %v", err)
+	}
+	final := finalDetail.(*cases.SatgasDetail)
+	if !final.Progress.Finished || final.Progress.CurrentStep != final.Progress.TotalStep {
+		t.Errorf("progress akhir = %+v, ingin selesai 100%%", final.Progress)
+	}
 
-	// Tahap 9 — bukti: seluruh transisi tercatat berurutan pada status_history.
+	// Tahap 9 - bukti: seluruh transisi tercatat berurutan pada status_history.
 	wantHistory := []string{
 		"->DILAPORKAN",
 		"DILAPORKAN->PENELAAHAN",
 		"PENELAAHAN->PEMERIKSAAN",
 		"PEMERIKSAAN->REKOMENDASI",
 		"REKOMENDASI->KEPUTUSAN",
-		"KEPUTUSAN->PEMANTAUAN",
-		"PEMANTAUAN->SELESAI",
+		"KEPUTUSAN->SELESAI",
 	}
 	gotHistory := statusHistory(t, pool, reportID)
 	if fmt.Sprint(gotHistory) != fmt.Sprint(wantHistory) {
@@ -283,19 +315,19 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	}
 
 	// Setiap tahap mencatat audit masing-masing; transisi status dicatat
-	// sekali per perpindahan (6 transisi, tahap awal memakai REPORT_SUBMITTED).
+	// sekali per perpindahan (5 transisi, tahap awal memakai REPORT_SUBMITTED).
 	for _, action := range []string{
 		"REPORT_SUBMITTED", "CASE_ASSIGNED", "VERIFICATION_RECORDED",
 		"REVIEW_RECORDED", "REVIEW_CONTINUED", "EXAM_SESSION_CREATED",
-		"EVIDENCE_UPLOADED", "CONCLUSION_SAVED", "CONCLUSION_SUBMITTED",
+		"EVIDENCE_UPLOADED", "ANALYSIS_SAVED", "CONCLUSION_SAVED", "CONCLUSION_SUBMITTED",
 		"DECISION_RECORDED", "DELIVERY_RECORDED", "CASE_CLOSED",
 	} {
 		if count := auditCount(t, pool, reportID, action); count == 0 {
 			t.Errorf("audit %s tidak tercatat", action)
 		}
 	}
-	if count := auditCount(t, pool, reportID, "STATUS_CHANGED"); count != 6 {
-		t.Errorf("audit STATUS_CHANGED = %d, ingin 6", count)
+	if count := auditCount(t, pool, reportID, "STATUS_CHANGED"); count != 5 {
+		t.Errorf("audit STATUS_CHANGED = %d, ingin 5", count)
 	}
 
 	// Kasus tertutup bersifat hanya-baca: penulisan berikutnya ditolak 409.
@@ -338,6 +370,7 @@ func portalPayload() report.SubmitRequest {
 		Accused: []report.PersonInput{{
 			Name:            "Terlapor Skenario",
 			Gender:          "LAKI_LAKI",
+			Category:        "MAHASISWA",
 			RelationToOther: "senior",
 		}},
 		Incidents: []report.IncidentRequest{{
@@ -431,16 +464,45 @@ func sessionParticipants(t *testing.T, pool *pgxpool.Pool, reportID int64) []rev
 
 	items := make([]review.SessionParticipantInput, 0, 2)
 	for rows.Next() {
-		var item review.SessionParticipantInput
-		if err := rows.Scan(&item.PartyID, &item.Role); err != nil {
+		var (
+			item      review.SessionParticipantInput
+			partyType string
+		)
+		if err := rows.Scan(&item.PartyID, &partyType); err != nil {
 			t.Fatalf("baca pihak: %v", err)
 		}
+		item.ExamType = partyType
+		item.Role = partyType
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterasi pihak: %v", err)
 	}
 	return items
+}
+
+// terlaporParties mengembalikan ID pihak TERLAPOR kasus.
+func terlaporParties(t *testing.T, pool *pgxpool.Pool, reportID int64) []int64 {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT id FROM parties
+		WHERE report_id = $1 AND party_type = 'TERLAPOR' ORDER BY id`, reportID)
+	if err != nil {
+		t.Fatalf("baca terlapor: %v", err)
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, 2)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("baca terlapor: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterasi terlapor: %v", err)
+	}
+	return ids
 }
 
 // statusHistory mengembalikan urutan transisi status kasus.

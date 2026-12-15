@@ -262,22 +262,25 @@ func TestIntegrasiAlurPenelaahanDanPemeriksaan(t *testing.T) {
 
 	// Bukan PJ tidak boleh menulis.
 	_, err := e.svc.SaveReview(ctx, actorB, reportID,
-		review.ReviewRequest{VictimIdentified: "x"}, "")
+		review.ReviewRequest{Result: review.ResultDilanjutkan, VictimIdentified: "x"}, "")
 	appErrStatus(t, err, http.StatusForbidden)
 
 	// Simpan catatan penelaahan.
 	view, err := e.svc.SaveReview(ctx, actorA, reportID,
-		review.ReviewRequest{VictimIdentified: "Korban dikenali"}, "203.0.113.9")
+		review.ReviewRequest{Result: review.ResultDilanjutkan, VictimIdentified: "Korban dikenali"}, "203.0.113.9")
 	if err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 	if view.Member.ID != e.satgasA || view.VictimIdentified != "Korban dikenali" {
 		t.Fatalf("view = %+v", view)
 	}
+	if view.Result != review.ResultDilanjutkan || view.ResultLabel == "" {
+		t.Fatalf("hasil penelaahan = %+v", view)
+	}
 
 	// Upsert: baris tetap satu, field diganti.
 	view, err = e.svc.SaveReview(ctx, actorA, reportID,
-		review.ReviewRequest{WitnessIdentified: "Saksi A"}, "")
+		review.ReviewRequest{Result: review.ResultDilanjutkan, WitnessIdentified: "Saksi A"}, "")
 	if err != nil {
 		t.Fatalf("SaveReview kedua: %v", err)
 	}
@@ -317,7 +320,7 @@ func TestIntegrasiAlurPenelaahanDanPemeriksaan(t *testing.T) {
 		SessionDate: todayWIB(),
 		Summary:     "Wawancara awal",
 		Participants: []review.SessionParticipantInput{
-			{PartyID: partyID, Role: "KORBAN"},
+			{PartyID: partyID, ExamType: review.ExamTypeKorban, Role: "KORBAN"},
 		},
 	}, "")
 	if err != nil {
@@ -362,6 +365,119 @@ func TestIntegrasiAlurPenelaahanDanPemeriksaan(t *testing.T) {
 	// Penutupan hanya dari tahap penelaahan.
 	_, err = e.svc.CloseReview(ctx, actorA, reportID, review.CloseRequest{Reason: "x"}, "")
 	appErrStatus(t, err, http.StatusConflict)
+}
+
+// TestIntegrasiContinueHasilDitutup memastikan hasil penelaahan DITUTUP tidak
+// dapat dilanjutkan ke pemeriksaan (revisi #10/R18).
+func TestIntegrasiContinueHasilDitutup(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	reportID, _ := e.report(reportSeed{
+		suffix: "11", status: "PENELAAHAN", assigned: &e.satgasA,
+	})
+	actorA := actorSatgas(e.satgasA)
+	if _, err := e.svc.SaveReview(ctx, actorA, reportID, review.ReviewRequest{
+		Result:           review.ResultDitutup,
+		VictimIdentified: "Tidak dilanjutkan ke pemeriksaan",
+	}, ""); err != nil {
+		t.Fatalf("SaveReview: %v", err)
+	}
+	_, err := e.svc.ContinueReview(ctx, actorA, reportID, "")
+	appErrStatus(t, err, http.StatusConflict)
+	if got := e.statusOf(reportID); got != "PENELAAHAN" {
+		t.Fatalf("status berubah meski hasil DITUTUP: %q", got)
+	}
+}
+
+// TestIntegrasiSessionSaksiLaporan memastikan witness_id dimaterialisasi
+// idempoten menjadi satu baris parties(SAKSI) dan saksi kasus lain 404.
+// (Revisi #17)
+func TestIntegrasiSessionSaksiLaporan(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	actorA := actorSatgas(e.satgasA)
+
+	reportA, partyA := e.report(reportSeed{
+		suffix: "12", status: "PEMERIKSAAN", assigned: &e.satgasA,
+	})
+	_, partyB := e.report(reportSeed{
+		suffix: "13", status: "PEMERIKSAAN", assigned: &e.satgasB,
+	})
+	var witnessA, witnessB int64
+	if err := e.pool.QueryRow(ctx, `
+		INSERT INTO report_witnesses (report_id, name, contact, involvement)
+		VALUES ($1, 'Saksi Laporan A', '0812', 'Melihat') RETURNING id`, reportA,
+	).Scan(&witnessA); err != nil {
+		t.Fatalf("buat saksi A: %v", err)
+	}
+	if err := e.pool.QueryRow(ctx, `
+		INSERT INTO report_witnesses (report_id, name) VALUES ($1, 'Saksi Laporan B') RETURNING id`, partyBReportID(t, e, partyB),
+	).Scan(&witnessB); err != nil {
+		t.Fatalf("buat saksi B: %v", err)
+	}
+
+	// Saksi milik kasus lain ditolak 404 (anti-IDOR).
+	_, err := e.svc.CreateSession(ctx, actorA, reportA, review.SessionRequest{
+		SessionDate: todayWIB(),
+		Participants: []review.SessionParticipantInput{
+			{WitnessID: &witnessB, ExamType: review.ExamTypeSaksi, Role: "Saksi"},
+		},
+	}, "")
+	appErrStatus(t, err, http.StatusNotFound)
+
+	// Materialisasi pihak SAKSI idempoten: dua sesi memilih saksi sama.
+	for i := 0; i < 2; i++ {
+		view, err := e.svc.CreateSession(ctx, actorA, reportA, review.SessionRequest{
+			SessionDate: todayWIB(),
+			Participants: []review.SessionParticipantInput{
+				{WitnessID: &witnessA, ExamType: review.ExamTypeSaksi, Role: "Saksi"},
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("sesi %d: %v", i, err)
+		}
+		if len(view.Participants) != 1 || view.Participants[0].ExamType != review.ExamTypeSaksi {
+			t.Fatalf("peserta sesi = %+v", view.Participants)
+		}
+	}
+	var count int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM parties WHERE report_id = $1 AND witness_id = $2 AND party_type = 'SAKSI'`,
+		reportA, witnessA,
+	).Scan(&count); err != nil {
+		t.Fatalf("hitung parties saksi: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("parties saksi = %d, ingin 1 (idempoten)", count)
+	}
+	_ = partyA
+}
+
+// TestIntegrasiSessionTipeTidakCocok memastikan exam_type harus sama dengan
+// party_type ketika memilih party_id.
+func TestIntegrasiSessionTipeTidakCocok(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	reportID, partyID := e.report(reportSeed{
+		suffix: "14", status: "PEMERIKSAAN", assigned: &e.satgasA,
+	})
+	_, err := e.svc.CreateSession(ctx, actorSatgas(e.satgasA), reportID, review.SessionRequest{
+		SessionDate: todayWIB(),
+		Participants: []review.SessionParticipantInput{
+			{PartyID: partyID, ExamType: review.ExamTypeTerlapor, Role: "Terlapor"},
+		},
+	}, "")
+	appErrStatus(t, err, http.StatusUnprocessableEntity)
+}
+
+func partyBReportID(t *testing.T, e *integrationEnv, partyID int64) int64 {
+	t.Helper()
+	var reportID int64
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT report_id FROM parties WHERE id = $1`, partyID).Scan(&reportID); err != nil {
+		t.Fatalf("baca report_id pihak: %v", err)
+	}
+	return reportID
 }
 
 func TestIntegrasiContinueTanpaCatatan(t *testing.T) {
@@ -414,7 +530,7 @@ func TestIntegrasiCloseReview(t *testing.T) {
 
 	// Kasus selesai bersifat read-only.
 	_, err = e.svc.SaveReview(ctx, actorA, reportID,
-		review.ReviewRequest{VictimIdentified: "x"}, "")
+		review.ReviewRequest{Result: review.ResultDilanjutkan, VictimIdentified: "x"}, "")
 	appErrStatus(t, err, http.StatusConflict)
 }
 
@@ -433,7 +549,7 @@ func TestIntegrasiSessionPesertaKasusLain(t *testing.T) {
 	_, err := e.svc.CreateSession(ctx, actorA, reportA, review.SessionRequest{
 		SessionDate: todayWIB(),
 		Participants: []review.SessionParticipantInput{
-			{PartyID: partyB, Role: "SAKSI"},
+			{PartyID: partyB, ExamType: review.ExamTypeKorban, Role: "SAKSI"},
 		},
 	}, "")
 	appErrStatus(t, err, http.StatusUnprocessableEntity)

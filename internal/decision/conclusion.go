@@ -14,11 +14,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RecommendationView adalah satu rekomendasi tersimpan.
+// RecommendationView adalah satu rekomendasi tersimpan. Baris master memuat
+// followup_id + label; baris legacy memuat category + severity.
 type RecommendationView struct {
 	ID          int64  `json:"id"`
-	Category    string `json:"category"`
-	Severity    string `json:"severity"`
+	FollowupID  string `json:"followup_id,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Severity    string `json:"severity,omitempty"`
 	Description string `json:"description"`
 }
 
@@ -75,10 +78,13 @@ func loadConclusion(ctx context.Context, q db.DBTX, reportID int64) (ConclusionV
 }
 
 const recommendationsSQL = `
-SELECT id, category, severity, COALESCE(description, '')
-FROM recommendations
-WHERE conclusion_id = $1
-ORDER BY id`
+SELECT rc.id, COALESCE(rc.followup_id, ''), COALESCE(f.label, ''),
+       COALESCE(rc.category, ''), COALESCE(rc.severity, ''),
+       COALESCE(rc.description, '')
+FROM recommendations rc
+LEFT JOIN ppkpt_master.followups f ON f.id = rc.followup_id
+WHERE rc.conclusion_id = $1
+ORDER BY rc.id`
 
 func loadRecommendations(ctx context.Context, q db.DBTX, conclusionID int64) ([]RecommendationView, error) {
 	rows, err := q.Query(ctx, recommendationsSQL, conclusionID)
@@ -90,7 +96,10 @@ func loadRecommendations(ctx context.Context, q db.DBTX, conclusionID int64) ([]
 	items := make([]RecommendationView, 0, 4)
 	for rows.Next() {
 		var item RecommendationView
-		if err := rows.Scan(&item.ID, &item.Category, &item.Severity, &item.Description); err != nil {
+		if err := rows.Scan(
+			&item.ID, &item.FollowupID, &item.Label,
+			&item.Category, &item.Severity, &item.Description,
+		); err != nil {
 			return nil, fmt.Errorf("decision: baca rekomendasi: %w", err)
 		}
 		items = append(items, item)
@@ -137,6 +146,12 @@ func (s *Service) SaveConclusion(
 		if err := ensureConclusionPrerequisites(ctx, tx, reportID); err != nil {
 			return err
 		}
+		if err := validateFollowupOutcomes(ctx, tx, input.Result, input.Recommendations); err != nil {
+			return err
+		}
+		if err := ensureAllTerlaporAnalyzed(ctx, tx, reportID, input.Result); err != nil {
+			return err
+		}
 
 		var conclusionID int64
 		err = tx.QueryRow(ctx, `
@@ -164,9 +179,14 @@ func (s *Service) SaveConclusion(
 		}
 		for _, rec := range input.Recommendations {
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO recommendations (conclusion_id, category, severity, description)
-				VALUES ($1, $2, $3, $4)`,
-				conclusionID, rec.Category, rec.Severity, nullIfEmpty(rec.Description),
+				INSERT INTO recommendations
+					(conclusion_id, followup_id, category, severity, description)
+				VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), $5)`,
+				conclusionID,
+				rec.FollowupID,
+				rec.Category,
+				rec.Severity,
+				nullIfEmpty(rec.Description),
 			); err != nil {
 				return fmt.Errorf("decision: simpan rekomendasi: %w", err)
 			}
@@ -222,6 +242,112 @@ func ensureConclusionPrerequisites(ctx context.Context, q db.DBTX, reportID int6
 	return nil
 }
 
+// validateFollowupOutcomes memverifikasi kode followup master ada dan cocok
+// dengan outcome kesimpulan (sumber kebenaran tetap DB).
+func validateFollowupOutcomes(ctx context.Context, q db.DBTX, result string, recs []RecommendationInput) error {
+	for i, rec := range recs {
+		if rec.FollowupID == "" {
+			continue
+		}
+		var outcome string
+		err := q.QueryRow(ctx,
+			`SELECT COALESCE(outcome, '') FROM ppkpt_master.followups WHERE id = $1`,
+			rec.FollowupID,
+		).Scan(&outcome)
+		if errors.Is(err, pgx.ErrNoRows) {
+			appErr := httpx.ErrValidation("Tindak lanjut yang dipilih tidak dikenal.")
+			appErr.Fields = map[string]string{
+				fmt.Sprintf("recommendations[%d].followup_id", i): "Kode tindak lanjut tidak dikenal.",
+			}
+			return appErr
+		}
+		if err != nil {
+			return fmt.Errorf("decision: periksa tindak lanjut: %w", err)
+		}
+		if outcome != result {
+			appErr := httpx.ErrValidation("Tindak lanjut tidak sesuai dengan hasil kesimpulan.")
+			appErr.Fields = map[string]string{
+				fmt.Sprintf("recommendations[%d].followup_id", i): "Tindak lanjut tidak sesuai outcome kesimpulan.",
+			}
+			return appErr
+		}
+	}
+	return nil
+}
+
+// ensureAllTerlaporAnalyzed memastikan setiap pihak TERLAPOR memiliki analisis
+// lengkap dan hasil kesimpulan konsisten dengan agregat analisis (Diagram).
+func ensureAllTerlaporAnalyzed(ctx context.Context, q db.DBTX, reportID int64, result string) error {
+	rows, err := q.Query(ctx, `
+		SELECT id, COALESCE(name, '')
+		FROM parties
+		WHERE report_id = $1 AND party_type = 'TERLAPOR'
+		ORDER BY id`, reportID)
+	if err != nil {
+		return fmt.Errorf("decision: baca terlapor: %w", err)
+	}
+	type terlapor struct {
+		id   int64
+		name string
+	}
+	terlaporList := make([]terlapor, 0, 4)
+	for rows.Next() {
+		var item terlapor
+		if err := rows.Scan(&item.id, &item.name); err != nil {
+			rows.Close()
+			return fmt.Errorf("decision: baca terlapor: %w", err)
+		}
+		terlaporList = append(terlaporList, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("decision: iterasi terlapor: %w", err)
+	}
+	rows.Close()
+
+	for _, item := range terlaporList {
+		var complete bool
+		if err := q.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM case_analyses ca
+				WHERE ca.report_id = $1 AND ca.party_id = $2
+				  AND EXISTS (
+					SELECT 1 FROM case_analysis_followups f
+					WHERE f.analysis_id = ca.id
+				  )
+			)`, reportID, item.id,
+		).Scan(&complete); err != nil {
+			return fmt.Errorf("decision: periksa kelengkapan analisis: %w", err)
+		}
+		if !complete {
+			name := item.name
+			if name == "" {
+				name = "tanpa nama"
+			}
+			return httpx.ErrConflict("Analisis untuk semua terlapor wajib disimpan sebelum kesimpulan. Terlapor " + name + " belum dianalisis.")
+		}
+	}
+	if len(terlaporList) == 0 {
+		return nil
+	}
+
+	var proven, total int
+	if err := q.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE outcome = 'TERBUKTI'), count(*)
+		FROM case_analyses
+		WHERE report_id = $1`, reportID,
+	).Scan(&proven, &total); err != nil {
+		return fmt.Errorf("decision: agregat analisis: %w", err)
+	}
+	if proven > 0 && result != conclusionTerbukti {
+		return httpx.ErrConflict("Hasil kesimpulan harus TERBUKTI karena terdapat terlapor yang dinyatakan terbukti.")
+	}
+	if total > 0 && proven == 0 && result != conclusionTidakTerbukti {
+		return httpx.ErrConflict("Hasil kesimpulan harus TIDAK_TERBUKTI karena tidak ada terlapor yang dinyatakan terbukti.")
+	}
+	return nil
+}
+
 // SubmitConclusion mengajukan kesimpulan yang masih DRAF dan memindahkan kasus
 // ke tahap REKOMENDASI (FR-37).
 func (s *Service) SubmitConclusion(
@@ -246,6 +372,11 @@ func (s *Service) SubmitConclusion(
 		}
 		if access.status != string(workflow.Pemeriksaan) {
 			return httpx.ErrConflict("Kesimpulan hanya dapat diajukan saat status PEMERIKSAAN.")
+		}
+		if access.conclusionResult != nil {
+			if err := ensureAllTerlaporAnalyzed(ctx, tx, reportID, *access.conclusionResult); err != nil {
+				return err
+			}
 		}
 
 		err = tx.QueryRow(ctx, `

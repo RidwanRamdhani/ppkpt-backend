@@ -385,8 +385,8 @@ func TestIntegrasiAlurPenuhSanksi(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordDelivery: %v", err)
 	}
-	if delivery.Status != "PEMANTAUAN" {
-		t.Fatalf("status setelah penyampaian = %q", delivery.Status)
+	if delivery.Status != "KEPUTUSAN" {
+		t.Fatalf("status setelah penyampaian = %q, ingin KEPUTUSAN (revisi #19/R17)", delivery.Status)
 	}
 
 	closed, err := e.svc.CloseCase(ctx, satgasActor(e.satgasA), reportID, "")
@@ -403,8 +403,7 @@ func TestIntegrasiAlurPenuhSanksi(t *testing.T) {
 	want := []string{
 		"PEMERIKSAAN->REKOMENDASI",
 		"REKOMENDASI->KEPUTUSAN",
-		"KEPUTUSAN->PEMANTAUAN",
-		"PEMANTAUAN->SELESAI",
+		"KEPUTUSAN->SELESAI",
 	}
 	got := e.history(reportID)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -449,10 +448,105 @@ func TestIntegrasiKesimpulanPrasyarat(t *testing.T) {
 	_, err = e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, noRecommendation, "")
 	appErrStatus(t, err, 422)
 
+	notProvenNoRecommendation := validConclusionRequest()
+	notProvenNoRecommendation.Result = "TIDAK_TERBUKTI"
+	notProvenNoRecommendation.Recommendations = nil
+	_, err = e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, notProvenNoRecommendation, "")
+	appErrStatus(t, err, 422)
+
+	// R19: TIDAK_TERBUKTI kini wajib rekomendasi (master followups outcome itu).
 	notProven := validConclusionRequest()
 	notProven.Result = "TIDAK_TERBUKTI"
-	_, err = e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, notProven, "")
+	notProven.Recommendations = []decision.RecommendationRequest{{FollowupID: "R01"}}
+	if _, err := e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, notProven, ""); err != nil {
+		t.Fatalf("SaveConclusion TIDAK_TERBUKTI: %v", err)
+	}
+}
+
+func TestIntegrasiRekomendasiFollowupMaster(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	reportID := e.report("PEMERIKSAAN", &e.satgasA)
+	e.session(reportID)
+	e.evidence(reportID, "BAI")
+
+	// Followup tidak cocok outcome ditolak 422 (sumber kebenaran DB master).
+	wrong := validConclusionRequest()
+	wrong.Recommendations = []decision.RecommendationRequest{{FollowupID: "R01"}}
+	_, err := e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, wrong, "")
 	appErrStatus(t, err, 422)
+
+	// Followup tidak dikenal ditolak 422.
+	unknown := validConclusionRequest()
+	unknown.Recommendations = []decision.RecommendationRequest{{FollowupID: "R99"}}
+	_, err = e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, unknown, "")
+	appErrStatus(t, err, 422)
+
+	right := validConclusionRequest()
+	right.Recommendations = []decision.RecommendationRequest{
+		{FollowupID: "R04"}, {FollowupID: "R05"},
+	}
+	view, err := e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, right, "")
+	if err != nil {
+		t.Fatalf("SaveConclusion: %v", err)
+	}
+	if len(view.Recommendations) != 2 {
+		t.Fatalf("rekomendasi = %+v", view.Recommendations)
+	}
+	if view.Recommendations[0].FollowupID != "R05" && view.Recommendations[0].FollowupID != "R04" {
+		t.Fatalf("followup_id tidak tersimpan: %+v", view.Recommendations)
+	}
+	if view.Recommendations[0].Label == "" {
+		t.Errorf("label master tidak terisi: %+v", view.Recommendations[0])
+	}
+}
+
+func TestIntegrasiKesimpulanWajibAnalisisTerlapor(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	reportID := e.report("PEMERIKSAAN", &e.satgasA)
+	e.session(reportID)
+	e.evidence(reportID, "BAI")
+
+	var partyID int64
+	if err := e.pool.QueryRow(ctx, `
+		INSERT INTO parties (report_id, party_type, name, category)
+		VALUES ($1, 'TERLAPOR', 'Terlapor Uji', 'MAHASISWA')
+		RETURNING id`, reportID).Scan(&partyID); err != nil {
+		t.Fatalf("buat terlapor: %v", err)
+	}
+
+	// Belum ada analisis -> 409.
+	_, err := e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, validConclusionRequest(), "")
+	appErrStatus(t, err, 409)
+
+	// Analisis ada tetapi tanpa followup (belum lengkap) -> 409.
+	var analysisID int64
+	if err := e.pool.QueryRow(ctx, `
+		INSERT INTO case_analyses (report_id, party_id, outcome, track, violation_id, master_version_id, created_by)
+		VALUES ($1, $2, 'TERBUKTI', 'PPKPT', 'SEKSUAL', 'PM55_V1', $3)
+		RETURNING id`, reportID, partyID, e.satgasA).Scan(&analysisID); err != nil {
+		t.Fatalf("buat analisis: %v", err)
+	}
+	_, err = e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, validConclusionRequest(), "")
+	appErrStatus(t, err, 409)
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO case_analysis_followups (analysis_id, followup_id) VALUES ($1, 'R04')`,
+		analysisID); err != nil {
+		t.Fatalf("buat followup analisis: %v", err)
+	}
+
+	// Hasil tidak konsisten (analisis TERBUKTI, kesimpulan TIDAK_TERBUKTI) -> 409.
+	notProven := validConclusionRequest()
+	notProven.Result = "TIDAK_TERBUKTI"
+	notProven.Recommendations = []decision.RecommendationRequest{{FollowupID: "R01"}}
+	_, err = e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, notProven, "")
+	appErrStatus(t, err, 409)
+
+	// Konsisten -> tersimpan.
+	if _, err := e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, validConclusionRequest(), ""); err != nil {
+		t.Fatalf("SaveConclusion konsisten: %v", err)
+	}
 }
 
 func TestIntegrasiKesimpulanImutabel(t *testing.T) {
@@ -535,9 +629,17 @@ func TestIntegrasiKeputusan(t *testing.T) {
 	}, "")
 	appErrStatus(t, err, 409)
 
-	// decision-view hanya untuk tahap REKOMENDASI.
-	_, err = e.svc.ViewDecision(ctx, pejabatActor(e.pejabat), reportID, "")
-	appErrStatus(t, err, 409)
+	// Revisi #21/R21: decision-view tetap terbuka read-only setelah keputusan.
+	view, err := e.svc.ViewDecision(ctx, pejabatActor(e.pejabat), reportID, "")
+	if err != nil {
+		t.Fatalf("ViewDecision setelah keputusan: %v", err)
+	}
+	if view.Decision == nil || view.Decision.ID == 0 {
+		t.Errorf("keputusan tidak masuk ringkasan: %+v", view.Decision)
+	}
+	if view.Status != "KEPUTUSAN" {
+		t.Errorf("status = %q, ingin KEPUTUSAN", view.Status)
+	}
 }
 
 func TestIntegrasiKeputusanGandaUnik(t *testing.T) {
@@ -606,6 +708,9 @@ func TestIntegrasiTidakTerbuktiMenutup(t *testing.T) {
 	if _, err := e.svc.SaveConclusion(ctx, satgasActor(e.satgasA), reportID, decision.ConclusionRequest{
 		Result:  "TIDAK_TERBUKTI",
 		Summary: "Tidak cukup bukti.",
+		Recommendations: []decision.RecommendationRequest{
+			{FollowupID: "R01"},
+		},
 	}, ""); err != nil {
 		t.Fatalf("SaveConclusion: %v", err)
 	}
@@ -642,6 +747,42 @@ func TestIntegrasiTidakTerbuktiMenutup(t *testing.T) {
 	}
 	if closed.Status != "SELESAI" {
 		t.Fatalf("status = %q", closed.Status)
+	}
+}
+
+// TestIntegrasiKasusLegasiPemantauanMenutup memastikan kasus lama berstatus
+// PEMANTAUAN tetap dapat menyampaikan hasil dan ditutup setelah revisi #19.
+func TestIntegrasiKasusLegasiPemantauanMenutup(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	reportID := e.report("PEMANTAUAN", &e.satgasA)
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO conclusions (report_id, result, summary, submission_status, submitted_at, created_by)
+		VALUES ($1, 'TERBUKTI', 'Ringkasan uji', 'DIAJUKAN', now(), $2)`,
+		reportID, e.satgasA); err != nil {
+		t.Fatalf("buat kesimpulan legasi: %v", err)
+	}
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO decisions (report_id, official_id, decision_type, sanction_detail, decided_at)
+		VALUES ($1, $2, 'SANKSI', 'Teguran', CURRENT_DATE)`, reportID, e.pejabat); err != nil {
+		t.Fatalf("buat keputusan legasi: %v", err)
+	}
+
+	delivery, err := e.svc.RecordDelivery(ctx, satgasActor(e.satgasA), reportID, decision.DeliveryRequest{
+		DeliveredTo: "Korban", DeliveredAt: today(),
+	}, "")
+	if err != nil {
+		t.Fatalf("RecordDelivery legasi: %v", err)
+	}
+	if delivery.Status != "PEMANTAUAN" {
+		t.Fatalf("status legasi berubah = %q", delivery.Status)
+	}
+	closed, err := e.svc.CloseCase(ctx, satgasActor(e.satgasA), reportID, "")
+	if err != nil {
+		t.Fatalf("CloseCase legasi: %v", err)
+	}
+	if closed.Status != "SELESAI" {
+		t.Fatalf("status = %q, ingin SELESAI", closed.Status)
 	}
 }
 

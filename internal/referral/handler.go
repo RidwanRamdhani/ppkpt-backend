@@ -16,7 +16,6 @@ type Backend interface {
 	SetCondition(ctx context.Context, actor Actor, reportID int64, req ConditionRequest, ip string) (ConditionView, error)
 	CreateReferral(ctx context.Context, actor Actor, reportID int64, req ReferralRequest, ip string) (ReferralView, error)
 	UpdateReferral(ctx context.Context, actor Actor, reportID, referralID int64, req ReferralUpdateRequest, ip string) (ReferralView, error)
-	RecordRecovery(ctx context.Context, actor Actor, reportID int64, req RecoveryRequest, ip string) (RecoveryView, error)
 }
 
 // Handler melayani endpoint kondisi, rujukan, dan pemulihan.
@@ -113,32 +112,6 @@ func (h *Handler) UpdateReferral(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, view)
-}
-
-// RecordRecovery menangani POST /api/cases/{id}/recovery.
-func (h *Handler) RecordRecovery(w http.ResponseWriter, r *http.Request) {
-	actor, ok := actorFrom(r)
-	if !ok {
-		httpx.WriteError(w, httpx.ErrUnauthorized())
-		return
-	}
-	reportID, ok := pathReportID(w, r)
-	if !ok {
-		return
-	}
-
-	var req RecoveryRequest
-	if err := httpx.ReadJSON(w, r, &req); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-
-	view, err := h.backend.RecordRecovery(r.Context(), actor, reportID, req, clientIP(r))
-	if err != nil {
-		h.writeServiceError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, view)
 }
 
 // actorFrom mengambil identitas petugas dari context.

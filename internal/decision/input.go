@@ -56,7 +56,10 @@ var (
 )
 
 // RecommendationRequest adalah satu rekomendasi pada body kesimpulan.
+// Baris baru memakai FollowupID dari master followups (R19); bentuk lama
+// Category+Severity tetap diterima untuk kompatibilitas.
 type RecommendationRequest struct {
+	FollowupID  string `json:"followup_id"`
 	Category    string `json:"category"`
 	Severity    string `json:"severity"`
 	Description string `json:"description"`
@@ -64,6 +67,7 @@ type RecommendationRequest struct {
 
 // RecommendationInput adalah rekomendasi yang sudah divalidasi.
 type RecommendationInput struct {
+	FollowupID  string
 	Category    string
 	Severity    string
 	Description string
@@ -84,8 +88,8 @@ type ConclusionInput struct {
 }
 
 // Validate menormalkan dan memeriksa kesimpulan beserta rekomendasinya.
-// Kesimpulan TERBUKTI wajib memiliki minimal satu rekomendasi; kesimpulan
-// TIDAK_TERBUKTI tidak boleh memiliki rekomendasi (FR-36/FR-37).
+// Sejak R19 kedua hasil kesimpulan wajib memiliki minimal satu rekomendasi;
+// tiap baris memakai FollowupID master atau pasangan legacy Category+Severity.
 func (r ConclusionRequest) Validate() (ConclusionInput, *httpx.AppError) {
 	fields := make(map[string]string)
 
@@ -104,39 +108,36 @@ func (r ConclusionRequest) Validate() (ConclusionInput, *httpx.AppError) {
 
 	recommendations := make([]RecommendationInput, 0, len(r.Recommendations))
 	for i, rec := range r.Recommendations {
+		followupID := trimText(rec.FollowupID)
 		category := trimText(rec.Category)
 		severity := trimText(rec.Severity)
 		description := trimText(rec.Description)
 		prefix := fmt.Sprintf("recommendations[%d].", i)
 
-		if _, ok := validRecommendationCategories[category]; !ok {
-			fields[prefix+"category"] = "Nilai harus ADMINISTRATIF, AKADEMIK, atau KEPEGAWAIAN."
-		}
-		if _, ok := validRecommendationSeverities[severity]; !ok {
-			fields[prefix+"severity"] = "Nilai harus RINGAN, SEDANG, atau BERAT."
+		if followupID != "" {
+			if category != "" || severity != "" {
+				fields[prefix+"category"] = "Isi followup_id atau category+severity, bukan keduanya."
+			}
+		} else {
+			if _, ok := validRecommendationCategories[category]; !ok {
+				fields[prefix+"category"] = "Nilai harus ADMINISTRATIF, AKADEMIK, atau KEPEGAWAIAN."
+			}
+			if _, ok := validRecommendationSeverities[severity]; !ok {
+				fields[prefix+"severity"] = "Nilai harus RINGAN, SEDANG, atau BERAT."
+			}
 		}
 		maxRunesField(fields, prefix+"description", description, maxRecommendationRunes)
 
 		recommendations = append(recommendations, RecommendationInput{
+			FollowupID:  followupID,
 			Category:    category,
 			Severity:    severity,
 			Description: description,
 		})
 	}
 
-	// Hubungan hasil dan rekomendasi hanya diperiksa saat hasil valid agar
-	// pengguna tidak menerima dua pesan yang saling bergantung.
-	if _, ok := validResults[result]; ok {
-		switch result {
-		case conclusionTerbukti:
-			if len(recommendations) == 0 {
-				fields["recommendations"] = "Kesimpulan TERBUKTI wajib memiliki minimal satu rekomendasi."
-			}
-		case conclusionTidakTerbukti:
-			if len(recommendations) > 0 {
-				fields["recommendations"] = "Kesimpulan TIDAK_TERBUKTI tidak boleh memiliki rekomendasi."
-			}
-		}
+	if _, ok := validResults[result]; ok && len(recommendations) == 0 {
+		fields["recommendations"] = "Kesimpulan wajib memiliki minimal satu rekomendasi."
 	}
 
 	if len(fields) > 0 {

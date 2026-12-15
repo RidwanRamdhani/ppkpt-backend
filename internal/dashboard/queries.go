@@ -69,15 +69,34 @@ ORDER BY count(DISTINCT r.id) DESC, 1`
 // sanctionSeverityDistributionSQL menghitung kasus per tingkat rekomendasi
 // sanksi. Hanya kesimpulan yang sudah diajukan (DIAJUKAN) yang dihitung agar
 // draf yang masih dapat berubah tidak memengaruhi angka dashboard.
+// sanctionSeverityDistributionSQL memakai level sanksi terpilih pada
+// case_analyses (revisi Fase 3) untuk kasus yang memiliki analisis; kasus
+// pra-Fase 3 tanpa analisis memakai fallback severity rekomendasi lama (D35).
 const sanctionSeverityDistributionSQL = `
-SELECT rc.severity, count(DISTINCT r.id)
-FROM reports r
-JOIN conclusions c ON c.report_id = r.id
-JOIN recommendations rc ON rc.conclusion_id = c.id
-WHERE r.created_at >= $1 AND r.created_at < $2
-  AND c.submission_status = 'DIAJUKAN'
-GROUP BY rc.severity
-ORDER BY count(DISTINCT r.id) DESC, rc.severity`
+SELECT severity, count(DISTINCT report_id)
+FROM (
+  SELECT ca.report_id, s.level AS severity
+  FROM reports r
+  JOIN conclusions c ON c.report_id = r.id
+  JOIN case_analyses ca ON ca.report_id = r.id
+  JOIN case_analysis_sanctions cas ON cas.analysis_id = ca.id
+  JOIN ppkpt_master.sanctions s ON s.id = cas.sanction_id
+  WHERE r.created_at >= $1 AND r.created_at < $2
+    AND c.submission_status = 'DIAJUKAN'
+    AND ca.track = 'PPKPT' AND ca.outcome = 'TERBUKTI'
+  UNION ALL
+  SELECT r.id AS report_id, rc.severity
+  FROM reports r
+  JOIN conclusions c ON c.report_id = r.id
+  JOIN recommendations rc ON rc.conclusion_id = c.id
+  WHERE r.created_at >= $1 AND r.created_at < $2
+    AND c.submission_status = 'DIAJUKAN'
+    AND rc.severity IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM case_analyses ca WHERE ca.report_id = r.id)
+) AS severity_source
+WHERE severity IS NOT NULL
+GROUP BY severity
+ORDER BY count(DISTINCT report_id) DESC, severity`
 
 // officerWorkloadSQL menghitung kasus aktif (belum SELESAI) yang ditangani
 // setiap anggota Satgas. Ini kondisi saat ini, bukan agregat per periode.

@@ -29,7 +29,7 @@ func TestCanTransition(t *testing.T) {
 		workflow.Penelaahan:      {workflow.Pemeriksaan, workflow.Selesai},
 		workflow.Pemeriksaan:     {workflow.Rekomendasi},
 		workflow.Rekomendasi:     {workflow.Keputusan},
-		workflow.Keputusan:       {workflow.Pemantauan, workflow.Selesai},
+		workflow.Keputusan:       {workflow.Selesai},
 		workflow.Pemantauan:      {workflow.Selesai},
 		workflow.Selesai:         {},
 	}
@@ -66,6 +66,24 @@ func TestCanTransitionUnknownStatus(t *testing.T) {
 		if workflow.CanTransition(tc.from, tc.to) {
 			t.Errorf("CanTransition(%q, %q) = true, ingin false", tc.from, tc.to)
 		}
+	}
+}
+
+// TestTransisiPemantauanLegasi memastikan revisi #19/R17: tidak ada transisi
+// baru dari KEPUTUSAN ke PEMANTAUAN, tetapi status legasi PEMANTAUAN tetap
+// dapat menutup kasus.
+func TestTransisiPemantauanLegasi(t *testing.T) {
+	if workflow.CanTransition(workflow.Keputusan, workflow.Pemantauan) {
+		t.Error("KEPUTUSAN -> PEMANTAUAN seharusnya tidak diizinkan lagi")
+	}
+	if !workflow.CanTransition(workflow.Keputusan, workflow.Selesai) {
+		t.Error("KEPUTUSAN -> SELESAI seharusnya diizinkan")
+	}
+	if !workflow.CanTransition(workflow.Pemantauan, workflow.Selesai) {
+		t.Error("PEMANTAUAN -> SELESAI (legasi) seharusnya tetap diizinkan")
+	}
+	if !workflow.Pemantauan.Valid() {
+		t.Error("PEMANTAUAN harus tetap valid sebagai status legasi")
 	}
 }
 

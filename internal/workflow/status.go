@@ -31,9 +31,12 @@ var allowedTransitions = map[Status][]Status{
 	Penelaahan:      {Pemeriksaan, Selesai},
 	Pemeriksaan:     {Rekomendasi},
 	Rekomendasi:     {Keputusan},
-	Keputusan:       {Pemantauan, Selesai},
-	Pemantauan:      {Selesai},
-	Selesai:         {},
+	// Revisi #19/R17: KEPUTUSAN tidak lagi dapat berpindah ke PEMANTAUAN.
+	// PEMANTAUAN dipertahankan sebagai status legasi: tidak ada transisi baru
+	// masuk ke sini; hanya kasus sebelum Fase 3 yang masih bisa menutup kasusnya.
+	Keputusan:  {Selesai},
+	Pemantauan: {Selesai},
+	Selesai:    {},
 }
 
 // Valid melaporkan apakah s termasuk status yang dikenal.

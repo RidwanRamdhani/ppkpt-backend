@@ -38,13 +38,37 @@ func TestConclusionValidate(t *testing.T) {
 		}
 	})
 
-	t.Run("valid tidak terbukti tanpa rekomendasi", func(t *testing.T) {
-		req := ConclusionRequest{Result: "TIDAK_TERBUKTI", Summary: "Tidak cukup bukti."}
+	t.Run("valid tidak terbukti dengan followup master", func(t *testing.T) {
+		req := ConclusionRequest{
+			Result:  "TIDAK_TERBUKTI",
+			Summary: "Tidak cukup bukti.",
+			Recommendations: []RecommendationRequest{
+				{FollowupID: "R01"},
+			},
+		}
 		got, appErr := req.Validate()
 		if appErr != nil {
 			t.Fatalf("tidak ingin error: %+v", appErr)
 		}
-		if len(got.Recommendations) != 0 {
+		if len(got.Recommendations) != 1 || got.Recommendations[0].FollowupID != "R01" {
+			t.Errorf("rekomendasi = %+v", got.Recommendations)
+		}
+	})
+
+	t.Run("valid terbukti multi rekomendasi campuran", func(t *testing.T) {
+		req := ConclusionRequest{
+			Result:  "TERBUKTI",
+			Summary: "Terbukti.",
+			Recommendations: []RecommendationRequest{
+				{FollowupID: "R04"},
+				{Category: "ADMINISTRATIF", Severity: "SEDANG"},
+			},
+		}
+		got, appErr := req.Validate()
+		if appErr != nil {
+			t.Fatalf("tidak ingin error: %+v", appErr)
+		}
+		if len(got.Recommendations) != 2 {
 			t.Errorf("rekomendasi = %+v", got.Recommendations)
 		}
 	})
@@ -65,9 +89,10 @@ func TestConclusionValidate(t *testing.T) {
 			field: "recommendations",
 		},
 		{
-			name: "tidak terbukti dengan rekomendasi",
+			name: "tidak terbukti tanpa rekomendasi",
 			mutate: func(r *ConclusionRequest) {
 				r.Result = "TIDAK_TERBUKTI"
+				r.Recommendations = nil
 			},
 			field: "recommendations",
 		},
@@ -84,6 +109,13 @@ func TestConclusionValidate(t *testing.T) {
 				r.Recommendations[0].Severity = "PARAH"
 			},
 			field: "recommendations[0].severity",
+		},
+		{
+			name: "followup dan legacy sekaligus",
+			mutate: func(r *ConclusionRequest) {
+				r.Recommendations[0].FollowupID = "R04"
+			},
+			field: "recommendations[0].category",
 		},
 	}
 
@@ -241,16 +273,20 @@ func TestCheckClosePrerequisites(t *testing.T) {
 		wantErr      bool
 	}{
 		{
-			name: "sanksi siap ditutup", decisionType: "SANKSI", status: pemantauan,
+			name: "sanksi legasi pemantauan siap ditutup", decisionType: "SANKSI", status: pemantauan,
 			hasDelivery: true, wantErr: false,
 		},
 		{
-			name: "sanksi masih keputusan", decisionType: "SANKSI", status: keputusan,
-			hasDelivery: true, wantErr: true,
+			name: "sanksi dari keputusan siap ditutup", decisionType: "SANKSI", status: keputusan,
+			hasDelivery: true, wantErr: false,
 		},
 		{
 			name: "sanksi tanpa penyampaian", decisionType: "SANKSI", status: pemantauan,
 			hasDelivery: false, wantErr: true,
+		},
+		{
+			name: "sanksi belum ada keputusan", decisionType: "SANKSI", status: "REKOMENDASI",
+			hasDelivery: true, wantErr: true,
 		},
 		{
 			name: "tidak terbukti dengan pemulihan", decisionType: "TIDAK_TERBUKTI", status: keputusan,
