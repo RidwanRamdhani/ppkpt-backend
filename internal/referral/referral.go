@@ -14,6 +14,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// RecoveryView adalah satu catatan pemulihan lama (FR-35). Mulai revisi #19
+// (R17) tidak ada lagi pencatatan baru; tipe ini dipertahankan agar data lama
+// tetap dapat dibaca pada detail kasus.
+type RecoveryView struct {
+	ID         int64     `json:"id"`
+	Type       string    `json:"type"`
+	Note       string    `json:"note"`
+	RecordedAt string    `json:"recorded_at"`
+	CreatedBy  MemberRef `json:"created_by"`
+}
+
 // ReferralView adalah satu rujukan layanan yang tersimpan (FR-34).
 type ReferralView struct {
 	ID              int64     `json:"id"`

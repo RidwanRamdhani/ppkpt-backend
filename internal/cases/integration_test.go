@@ -1102,9 +1102,9 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		if detail.Recoveries[0].Type != "PEMANTAUAN" {
 			t.Errorf("pemulihan = %+v", detail.Recoveries[0])
 		}
-		if !detail.CanSetCondition || !detail.CanRefer || !detail.CanRecordRecovery {
-			t.Errorf("flag M06 salah: condition=%v refer=%v recovery=%v",
-				detail.CanSetCondition, detail.CanRefer, detail.CanRecordRecovery)
+		if !detail.CanSetCondition || !detail.CanRefer {
+			t.Errorf("flag M06 salah: condition=%v refer=%v",
+				detail.CanSetCondition, detail.CanRefer)
 		}
 	})
 

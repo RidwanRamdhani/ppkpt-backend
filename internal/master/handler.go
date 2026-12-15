@@ -48,6 +48,12 @@ func (h *Handler) PublicViolations(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// EthicsViolations menangani GET /api/master/ethics-violations.
+func (h *Handler) EthicsViolations(w http.ResponseWriter, r *http.Request) {
+	items, err := h.svc.EthicsViolations(r.Context())
+	h.writeList(w, items, err)
+}
+
 // Factors menangani GET /api/master/factors?kind=.
 func (h *Handler) Factors(w http.ResponseWriter, r *http.Request) {
 	items, err := h.svc.Factors(r.Context(), r.URL.Query().Get("kind"))

@@ -54,6 +54,9 @@ const (
 	ActionReferralUpdated      = "REFERRAL_UPDATED"
 	ActionRecoveryRecorded     = "RECOVERY_RECORDED"
 
+	// Analisis per terlapor (Diagram, Fase 3 revisi).
+	ActionAnalysisSaved = "ANALYSIS_SAVED"
+
 	// Kesimpulan, keputusan, dan penutupan.
 	ActionConclusionSaved     = "CONCLUSION_SAVED"
 	ActionConclusionSubmitted = "CONCLUSION_SUBMITTED"

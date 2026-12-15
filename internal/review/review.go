@@ -20,8 +20,31 @@ const (
 	maxCloseReasonRunes = 5_000
 )
 
+// Hasil penelaahan (revisi #10, R18) adalah satu-satunya sumber nilai sah.
+const (
+	ResultDilanjutkan = "DILANJUTKAN"
+	ResultDitutup     = "DITUTUP"
+)
+
+// ResultLabel mengembalikan label ramah untuk hasil penelaahan.
+func ResultLabel(result string) string {
+	switch result {
+	case ResultDilanjutkan:
+		return "Dilanjutkan ke pemeriksaan"
+	case ResultDitutup:
+		return "Ditutup (tidak dilanjutkan)"
+	default:
+		return ""
+	}
+}
+
+func validReviewResult(result string) bool {
+	return result == ResultDilanjutkan || result == ResultDitutup
+}
+
 // ReviewRequest adalah body POST /api/cases/{id}/review.
 type ReviewRequest struct {
+	Result              string `json:"result"`
 	VictimIdentified    string `json:"victim_identified"`
 	WitnessIdentified   string `json:"witness_identified"`
 	InitialEvidenceNote string `json:"initial_evidence_note"`
@@ -29,6 +52,8 @@ type ReviewRequest struct {
 
 // ReviewView adalah catatan penelaahan yang tersimpan.
 type ReviewView struct {
+	Result              string    `json:"result"`
+	ResultLabel         string    `json:"result_label"`
 	VictimIdentified    string    `json:"victim_identified"`
 	WitnessIdentified   string    `json:"witness_identified"`
 	InitialEvidenceNote string    `json:"initial_evidence_note"`
@@ -58,11 +83,17 @@ func (r ReviewRequest) Validate() (ReviewRequest, *httpx.AppError) {
 	fields := make(map[string]string)
 
 	normalized := ReviewRequest{
+		Result:              trimText(r.Result),
 		VictimIdentified:    trimText(r.VictimIdentified),
 		WitnessIdentified:   trimText(r.WitnessIdentified),
 		InitialEvidenceNote: trimText(r.InitialEvidenceNote),
 	}
 
+	if normalized.Result == "" {
+		fields["result"] = "Hasil penelaahan wajib dipilih."
+	} else if !validReviewResult(normalized.Result) {
+		fields["result"] = "Nilai harus DILANJUTKAN atau DITUTUP."
+	}
 	if normalized.VictimIdentified == "" &&
 		normalized.WitnessIdentified == "" &&
 		normalized.InitialEvidenceNote == "" {
@@ -99,7 +130,7 @@ func (r CloseRequest) Validate() (CloseRequest, *httpx.AppError) {
 }
 
 const reviewNoteSQL = `
-SELECT COALESCE(rn.victim_identified, ''), COALESCE(rn.witness_identified, ''),
+SELECT COALESCE(rn.result, ''), COALESCE(rn.victim_identified, ''), COALESCE(rn.witness_identified, ''),
        COALESCE(rn.initial_evidence_note, ''), rn.member_id, u.name, rn.created_at
 FROM review_notes rn
 JOIN users u ON u.id = rn.member_id
@@ -108,6 +139,7 @@ WHERE rn.report_id = $1`
 func loadReviewNote(ctx context.Context, q db.DBTX, reportID int64) (ReviewView, error) {
 	var view ReviewView
 	err := q.QueryRow(ctx, reviewNoteSQL, reportID).Scan(
+		&view.Result,
 		&view.VictimIdentified,
 		&view.WitnessIdentified,
 		&view.InitialEvidenceNote,
@@ -121,6 +153,7 @@ func loadReviewNote(ctx context.Context, q db.DBTX, reportID int64) (ReviewView,
 	if err != nil {
 		return ReviewView{}, fmt.Errorf("review: baca catatan penelaahan: %w", err)
 	}
+	view.ResultLabel = ResultLabel(view.Result)
 	return view, nil
 }
 
@@ -155,15 +188,17 @@ func (s *Service) SaveReview(
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO review_notes
-				(report_id, member_id, victim_identified, witness_identified, initial_evidence_note)
-			VALUES ($1, $2, $3, $4, $5)
+				(report_id, member_id, result, victim_identified, witness_identified, initial_evidence_note)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (report_id) DO UPDATE SET
 				member_id = EXCLUDED.member_id,
+				result = EXCLUDED.result,
 				victim_identified = EXCLUDED.victim_identified,
 				witness_identified = EXCLUDED.witness_identified,
 				initial_evidence_note = EXCLUDED.initial_evidence_note`,
 			reportID,
 			actor.UserID,
+			input.Result,
 			nullIfEmpty(input.VictimIdentified),
 			nullIfEmpty(input.WitnessIdentified),
 			nullIfEmpty(input.InitialEvidenceNote),
@@ -227,6 +262,18 @@ func (s *Service) ContinueReview(
 		}
 		if !hasNotes {
 			return httpx.ErrConflict("Catat hasil penelaahan sebelum melanjutkan ke pemeriksaan.")
+		}
+		var result *string
+		if err := tx.QueryRow(ctx,
+			`SELECT result FROM review_notes WHERE report_id = $1`, reportID,
+		).Scan(&result); err != nil {
+			return fmt.Errorf("review: baca hasil penelaahan: %w", err)
+		}
+		if result != nil && *result == ResultDitutup {
+			return httpx.ErrConflict("Hasil penelaahan DITUTUP — gunakan penutupan kasus, atau ubah hasil penelaahan dahulu.")
+		}
+		if result == nil || *result != ResultDilanjutkan {
+			return httpx.ErrConflict("Simpan hasil penelaahan sebagai DILANJUTKAN sebelum melanjutkan ke pemeriksaan.")
 		}
 
 		if err := s.flow.Transition(ctx, tx, reportID,

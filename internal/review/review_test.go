@@ -13,6 +13,8 @@ func wib(year int, month time.Month, day, hour, minute int) time.Time {
 	return time.Date(year, month, day, hour, minute, 0, 0, deadline.Jakarta)
 }
 
+func int64Ptr(value int64) *int64 { return &value }
+
 func TestReviewRequestValidate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -21,28 +23,42 @@ func TestReviewRequestValidate(t *testing.T) {
 	}{
 		{
 			name: "korban dikenali",
-			req:  ReviewRequest{VictimIdentified: " Korban dikenali "},
+			req: ReviewRequest{
+				Result:           ResultDilanjutkan,
+				VictimIdentified: " Korban dikenali ",
+			},
 		},
 		{
 			name: "saksi dan bukti awal",
 			req: ReviewRequest{
+				Result:              ResultDilanjutkan,
 				WitnessIdentified:   "Saksi A",
 				InitialEvidenceNote: "Tangkapan layar percakapan",
 			},
 		},
 		{
+			name:    "hasil kosong",
+			req:     ReviewRequest{VictimIdentified: "Korban dikenali"},
+			wantErr: "result",
+		},
+		{
+			name:    "hasil tidak dikenal",
+			req:     ReviewRequest{Result: "DITUNDA", VictimIdentified: "Korban dikenali"},
+			wantErr: "result",
+		},
+		{
 			name:    "semua kosong",
-			req:     ReviewRequest{},
+			req:     ReviewRequest{Result: ResultDilanjutkan},
 			wantErr: "_",
 		},
 		{
 			name:    "hanya spasi",
-			req:     ReviewRequest{VictimIdentified: "   "},
+			req:     ReviewRequest{Result: ResultDitutup, VictimIdentified: "   "},
 			wantErr: "_",
 		},
 		{
 			name:    "terlalu panjang",
-			req:     ReviewRequest{VictimIdentified: strings.Repeat("a", maxReviewTextRunes+1)},
+			req:     ReviewRequest{Result: ResultDilanjutkan, VictimIdentified: strings.Repeat("a", maxReviewTextRunes+1)},
 			wantErr: "victim_identified",
 		},
 	}
@@ -103,7 +119,7 @@ func TestCloseRequestValidate(t *testing.T) {
 
 func TestSessionRequestValidate(t *testing.T) {
 	now := wib(2026, time.November, 20, 10, 0)
-	validParticipants := []SessionParticipantInput{{PartyID: 1, Role: " KORBAN "}}
+	validParticipants := []SessionParticipantInput{{PartyID: 1, ExamType: ExamTypeKorban, Role: " KORBAN "}}
 
 	tests := []struct {
 		name    string
@@ -147,8 +163,8 @@ func TestSessionRequestValidate(t *testing.T) {
 			req: SessionRequest{
 				SessionDate: "2026-11-20",
 				Participants: []SessionParticipantInput{
-					{PartyID: 1, Role: "KORBAN"},
-					{PartyID: 1, Role: "SAKSI"},
+					{PartyID: 1, ExamType: ExamTypeKorban, Role: "KORBAN"},
+					{PartyID: 1, ExamType: ExamTypeKorban, Role: "SAKSI"},
 				},
 			},
 			wantErr: "participants",
@@ -157,17 +173,47 @@ func TestSessionRequestValidate(t *testing.T) {
 			name: "id pihak tidak valid",
 			req: SessionRequest{
 				SessionDate:  "2026-11-20",
-				Participants: []SessionParticipantInput{{PartyID: 0, Role: "KORBAN"}},
+				Participants: []SessionParticipantInput{{PartyID: 0, ExamType: ExamTypeKorban, Role: "KORBAN"}},
 			},
 			wantErr: "participants.0.party_id",
 		},
 		{
-			name: "peran kosong",
+			name: "tipe pihak tidak valid",
 			req: SessionRequest{
 				SessionDate:  "2026-11-20",
-				Participants: []SessionParticipantInput{{PartyID: 1, Role: "  "}},
+				Participants: []SessionParticipantInput{{PartyID: 1, ExamType: "TIDAK_DIKENAL", Role: "KORBAN"}},
 			},
-			wantErr: "participants.0.role",
+			wantErr: "participants.0.exam_type",
+		},
+		{
+			name: "peran kosong memakai default tipe",
+			req: SessionRequest{
+				SessionDate:  "2026-11-20",
+				Participants: []SessionParticipantInput{{PartyID: 1, ExamType: ExamTypeKorban, Role: "  "}},
+			},
+		},
+		{
+			name: "saksi laporan wajib tipe SAKSI",
+			req: SessionRequest{
+				SessionDate:  "2026-11-20",
+				Participants: []SessionParticipantInput{{WitnessID: int64Ptr(3), ExamType: ExamTypeKorban, Role: "Saksi"}},
+			},
+			wantErr: "participants.0.exam_type",
+		},
+		{
+			name: "saksi laporan valid",
+			req: SessionRequest{
+				SessionDate:  "2026-11-20",
+				Participants: []SessionParticipantInput{{WitnessID: int64Ptr(3), ExamType: ExamTypeSaksi, Role: "Saksi"}},
+			},
+		},
+		{
+			name: "dua sumber sekaligus",
+			req: SessionRequest{
+				SessionDate:  "2026-11-20",
+				Participants: []SessionParticipantInput{{PartyID: 1, WitnessID: int64Ptr(3), ExamType: ExamTypeSaksi, Role: "Saksi"}},
+			},
+			wantErr: "participants.0.party_id",
 		},
 	}
 
@@ -181,7 +227,11 @@ func TestSessionRequestValidate(t *testing.T) {
 				if got.SessionDate.Format(dateLayout) != tt.req.SessionDate {
 					t.Errorf("session_date = %s", got.SessionDate.Format(dateLayout))
 				}
-				if got.Participants[0].Role != "KORBAN" {
+				if tt.name == "peran kosong memakai default tipe" {
+					if got.Participants[0].Role != ExamTypeKorban {
+						t.Errorf("role default = %q", got.Participants[0].Role)
+					}
+				} else if tt.name != "saksi laporan valid" && got.Participants[0].Role != "KORBAN" {
 					t.Errorf("role = %q", got.Participants[0].Role)
 				}
 				return
@@ -213,7 +263,7 @@ func TestSessionRoleLength(t *testing.T) {
 			req := SessionRequest{
 				SessionDate: "2026-11-20",
 				Participants: []SessionParticipantInput{
-					{PartyID: 1, Role: tt.role},
+					{PartyID: 1, ExamType: ExamTypeKorban, Role: tt.role},
 				},
 			}
 			_, appErr := req.Validate(now)

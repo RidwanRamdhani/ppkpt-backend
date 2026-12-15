@@ -15,10 +15,8 @@ func registerReviewRoutes(mux *http.ServeMux, deps Dependencies) {
 		return
 	}
 
-	svc := review.NewService(deps.Pool, deps.Evidence, deps.Audit, deps.Notifier, deps.Logger, review.Options{
-		ReviewDueDays: deps.Config.Deadline.ReviewDays,
-		ExamDueDays:   deps.Config.Deadline.ExamDays,
-	})
+	// Tenggat kini per kasus (R9); Options review/workflow tidak lagi dipakai.
+	svc := review.NewService(deps.Pool, deps.Evidence, deps.Audit, deps.Notifier, deps.Logger, review.Options{})
 	handler := review.NewHandler(svc, deps.Logger, submitBodyLimit(deps.Config))
 
 	mux.Handle("POST /api/cases/{id}/review",

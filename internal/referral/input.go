@@ -11,10 +11,9 @@ import (
 
 const (
 	// maxInstitutionRunes mengikuti kolom referrals.institution VARCHAR(150).
-	maxInstitutionRunes  = 150
-	maxNotesRunes        = 5_000
-	maxRecoveryNoteRunes = 5_000
-	dateLayout           = "2006-01-02"
+	maxInstitutionRunes = 150
+	maxNotesRunes       = 5_000
+	dateLayout          = "2006-01-02"
 )
 
 const (
@@ -42,11 +41,6 @@ var (
 		followUpDiajukan: {},
 		"DIPROSES":       {},
 		"SELESAI":        {},
-	}
-	validRecoveryTypes = map[string]struct{}{
-		"PEMANTAUAN": {},
-		"EVALUASI":   {},
-		"PENCEGAHAN": {},
 	}
 )
 
@@ -175,48 +169,6 @@ func (r ReferralUpdateRequest) Validate() (ReferralUpdateInput, *httpx.AppError)
 		return ReferralUpdateInput{}, appErr
 	}
 	return ReferralUpdateInput{FollowUpStatus: followUp}, nil
-}
-
-// RecoveryRequest adalah body POST /api/cases/{id}/recovery.
-type RecoveryRequest struct {
-	Type       string `json:"type"`
-	Note       string `json:"note"`
-	RecordedAt string `json:"recorded_at"`
-}
-
-// RecoveryInput adalah catatan pemulihan yang sudah divalidasi.
-type RecoveryInput struct {
-	Type       string
-	Note       string
-	RecordedAt time.Time
-}
-
-// Validate menormalkan dan memeriksa catatan pemulihan. Catatan wajib diisi
-// karena kolom recovery_monitorings.note NOT NULL.
-func (r RecoveryRequest) Validate(now time.Time) (RecoveryInput, *httpx.AppError) {
-	fields := make(map[string]string)
-
-	recoveryType := trimText(r.Type)
-	if recoveryType == "" {
-		fields["type"] = "Jenis pemulihan wajib diisi."
-	} else if _, ok := validRecoveryTypes[recoveryType]; !ok {
-		fields["type"] = "Nilai harus PEMANTAUAN, EVALUASI, atau PENCEGAHAN."
-	}
-
-	note := trimText(r.Note)
-	if note == "" {
-		fields["note"] = "Catatan pemulihan wajib diisi."
-	}
-	maxRunesField(fields, "note", note, maxRecoveryNoteRunes)
-
-	recordedAt, _ := validatePastDate(fields, "recorded_at", r.RecordedAt, now)
-
-	if len(fields) > 0 {
-		appErr := httpx.ErrValidation("Data pemulihan belum lengkap atau tidak valid.")
-		appErr.Fields = fields
-		return RecoveryInput{}, appErr
-	}
-	return RecoveryInput{Type: recoveryType, Note: note, RecordedAt: recordedAt}, nil
 }
 
 // validatePastDate mem-parse tanggal YYYY-MM-DD pada zona WIB dan menolak

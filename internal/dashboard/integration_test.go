@@ -402,6 +402,56 @@ func TestIntegrationDistribution(t *testing.T) {
 	}
 }
 
+// TestIntegrationSanctionSeverityFromAnalyses memastikan dimensi D35 memakai
+// level sanksi terpilih pada case_analyses untuk kasus dengan analisis, dan
+// fallback severity rekomendasi lama tetap dipakai bila belum ada analisis.
+func TestIntegrationSanctionSeverityFromAnalyses(t *testing.T) {
+	env := newIntegrationEnv(t)
+	ctx := context.Background()
+	amp := func(v int64) *int64 { return &v }
+	str := func(v string) *string { return &v }
+	reportID := env.report(reportSeed{
+		suffix: "11", status: "REKOMENDASI", channel: "PORTAL",
+		createdAt: time.Date(2026, time.March, 12, 9, 0, 0, 0, deadline.Jakarta),
+		assigned:  amp(env.satgasA), violation: "SEKSUAL",
+		korbanFaculty: str("FRI"), reportedCategory: str("MAHASISWA"),
+		conclusion: "TERBUKTI", severity: "SEDANG",
+	})
+	var partyID int64
+	if err := env.pool.QueryRow(ctx, `
+		SELECT id FROM parties WHERE report_id = $1 AND party_type = 'TERLAPOR'`,
+		reportID).Scan(&partyID); err != nil {
+		t.Fatalf("baca terlapor: %v", err)
+	}
+	var analysisID int64
+	if err := env.pool.QueryRow(ctx, `
+		INSERT INTO case_analyses
+			(report_id, party_id, outcome, track, violation_id, sanction_id, master_version_id, created_by)
+		VALUES ($1, $2, 'TERBUKTI', 'PPKPT', 'SEKSUAL', 'S006', 'PM55_V1', $3)
+		RETURNING id`,
+		reportID, partyID, env.satgasA).Scan(&analysisID); err != nil {
+		t.Fatalf("buat analisis: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO case_analysis_sanctions (analysis_id, sanction_id)
+		VALUES ($1, 'S006')`, analysisID); err != nil {
+		t.Fatalf("buat pivot sanksi analisis: %v", err)
+	}
+
+	resp, err := env.svc.Distribution(ctx,
+		dashboard.Actor{UserID: env.pejabat, Role: auth.RolePejabat},
+		monthFilter(2026, time.March))
+	if err != nil {
+		t.Fatalf("Distribution: %v", err)
+	}
+	if got := bucketCount(resp.BySanctionSeverity, "BERAT"); got != 1 {
+		t.Errorf("sanksi BERAT dari analisis = %d, ingin 1", got)
+	}
+	if got := bucketCount(resp.BySanctionSeverity, "SEDANG"); got > 0 {
+		t.Errorf("fallback SEDANG seharusnya tidak dipakai saat analisis ada: %d", got)
+	}
+}
+
 func TestIntegrationWorkload(t *testing.T) {
 	env := newIntegrationEnv(t)
 	env.seedReports()

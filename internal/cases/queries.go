@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/analysis"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/referral"
@@ -271,6 +272,10 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 	if err != nil {
 		return nil, err
 	}
+	detail.Analyses, err = analysis.LoadViews(ctx, s.pool, reportID)
+	if err != nil {
+		return nil, err
+	}
 	detail.Decision, err = s.loadDecision(ctx, reportID)
 	if err != nil {
 		return nil, err
@@ -295,7 +300,6 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 	detail.CanExamine = isPJ && access.status == string(workflow.Pemeriksaan)
 	detail.CanSetCondition = isPJ && referral.ConditionWritable(access.status)
 	detail.CanRefer = isPJ && access.status != string(workflow.Selesai)
-	detail.CanRecordRecovery = detail.CanRefer
 	detail.CanWriteConclusion = isPJ && access.status == string(workflow.Pemeriksaan)
 	detail.CanSubmitConclusion = detail.CanWriteConclusion &&
 		detail.Conclusion != nil && detail.Conclusion.SubmissionStatus == "DRAF"
@@ -313,7 +317,10 @@ func canCloseCase(isPJ bool, status string, decision *DecisionDetail, deliveries
 	}
 	switch decision.DecisionType {
 	case "SANKSI":
-		return status == string(workflow.Pemantauan) && len(deliveries) > 0
+		if status != string(workflow.Keputusan) && status != string(workflow.Pemantauan) {
+			return false
+		}
+		return len(deliveries) > 0
 	case "TIDAK_TERBUKTI":
 		if status != string(workflow.Keputusan) && status != string(workflow.Pemantauan) {
 			return false
@@ -754,7 +761,7 @@ func (s *Service) loadActionHistory(ctx context.Context, reportID int64) ([]hist
 }
 
 const reviewNoteSQL = `
-SELECT COALESCE(rn.victim_identified, ''), COALESCE(rn.witness_identified, ''),
+SELECT COALESCE(rn.result, ''), COALESCE(rn.victim_identified, ''), COALESCE(rn.witness_identified, ''),
        COALESCE(rn.initial_evidence_note, ''), rn.member_id, u.name, rn.created_at
 FROM review_notes rn
 JOIN users u ON u.id = rn.member_id
@@ -763,6 +770,7 @@ WHERE rn.report_id = $1`
 func (s *Service) loadReviewNote(ctx context.Context, reportID int64) (*review.ReviewView, error) {
 	var view review.ReviewView
 	err := s.pool.QueryRow(ctx, reviewNoteSQL, reportID).Scan(
+		&view.Result,
 		&view.VictimIdentified,
 		&view.WitnessIdentified,
 		&view.InitialEvidenceNote,
@@ -776,6 +784,7 @@ func (s *Service) loadReviewNote(ctx context.Context, reportID int64) (*review.R
 	if err != nil {
 		return nil, fmt.Errorf("cases: baca catatan penelaahan: %w", err)
 	}
+	view.ResultLabel = review.ResultLabel(view.Result)
 	return &view, nil
 }
 
@@ -787,7 +796,7 @@ WHERE s.report_id = $1
 ORDER BY s.session_date, s.id`
 
 const sessionParticipantsByReportSQL = `
-SELECT sp.session_id, sp.party_id, sp.role, p.party_type, COALESCE(p.name, '')
+SELECT sp.session_id, sp.party_id, sp.role, sp.exam_type, p.party_type, COALESCE(p.name, '')
 FROM session_participants sp
 JOIN examination_sessions s ON s.id = sp.session_id
 JOIN parties p ON p.id = sp.party_id
@@ -848,6 +857,7 @@ func (s *Service) loadSessions(ctx context.Context, reportID int64) ([]review.Se
 			&sessionID,
 			&participant.PartyID,
 			&participant.Role,
+			&participant.ExamType,
 			&participant.PartyType,
 			&participant.PartyName,
 		); err != nil {
@@ -949,9 +959,12 @@ func (s *Service) loadRecoveries(ctx context.Context, reportID int64) ([]referra
 }
 
 const recommendationsByReportSQL = `
-SELECT rc.id, rc.category, rc.severity, COALESCE(rc.description, '')
+SELECT rc.id, COALESCE(rc.followup_id, ''), COALESCE(f.label, ''),
+       COALESCE(rc.category, ''), COALESCE(rc.severity, ''),
+       COALESCE(rc.description, '')
 FROM recommendations rc
 JOIN conclusions c ON c.id = rc.conclusion_id
+LEFT JOIN ppkpt_master.followups f ON f.id = rc.followup_id
 WHERE c.report_id = $1
 ORDER BY rc.id`
 
@@ -965,7 +978,10 @@ func (s *Service) loadRecommendations(ctx context.Context, reportID int64) ([]Re
 	items := make([]RecommendationView, 0, 2)
 	for rows.Next() {
 		var item RecommendationView
-		if err := rows.Scan(&item.ID, &item.Category, &item.Severity, &item.Description); err != nil {
+		if err := rows.Scan(
+			&item.ID, &item.FollowupID, &item.Label,
+			&item.Category, &item.Severity, &item.Description,
+		); err != nil {
 			return nil, fmt.Errorf("cases: baca rekomendasi: %w", err)
 		}
 		items = append(items, item)

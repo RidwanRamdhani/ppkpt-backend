@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/analysis"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/review"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
 	"github.com/jackc/pgx/v5"
 )
@@ -24,20 +28,32 @@ type DecisionEvidence struct {
 	UploadedAt   time.Time `json:"uploaded_at"`
 }
 
+// DecisionReview adalah ringkasan hasil penelaahan untuk Pejabat (#21).
+type DecisionReview struct {
+	Result      string `json:"result"`
+	ResultLabel string `json:"result_label"`
+	Note        string `json:"note"`
+}
+
 // DecisionView adalah proyeksi terbatas untuk Pejabat (FR-38,
-// OfficialViewPresenter): ringkasan kasus, kesimpulan, rekomendasi, dan daftar
-// BAI/lampiran. Tidak memuat isi pemeriksaan maupun identitas pihak kasus.
+// OfficialViewPresenter): ringkasan kasus, hasil penelaahan, analisis per
+// terlapor (nama + kategori saja, R21), kesimpulan, rekomendasi, keputusan
+// (bila sudah ada), dan daftar BAI/lampiran. Tidak memuat identitas pelapor,
+// korban, maupun saksi.
 type DecisionView struct {
-	ID             int64              `json:"id"`
-	CaseNumber     string             `json:"case_number"`
-	Channel        string             `json:"channel"`
-	Status         string             `json:"status"`
-	ViolationTypes []string           `json:"violation_types"`
-	CreatedAt      time.Time          `json:"created_at"`
-	SubmittedAt    *time.Time         `json:"submitted_at"`
-	AssignedTo     *MemberRef         `json:"assigned_to"`
-	Conclusion     ConclusionView     `json:"conclusion"`
-	Evidences      []DecisionEvidence `json:"evidences"`
+	ID             int64                   `json:"id"`
+	CaseNumber     string                  `json:"case_number"`
+	Channel        string                  `json:"channel"`
+	Status         string                  `json:"status"`
+	ViolationTypes []string                `json:"violation_types"`
+	CreatedAt      time.Time               `json:"created_at"`
+	SubmittedAt    *time.Time              `json:"submitted_at"`
+	AssignedTo     *MemberRef              `json:"assigned_to"`
+	Review         *DecisionReview         `json:"review"`
+	Analyses       []analysis.AnalysisView `json:"analyses"`
+	Conclusion     ConclusionView          `json:"conclusion"`
+	Decision       *DecisionResult         `json:"decision"`
+	Evidences      []DecisionEvidence      `json:"evidences"`
 }
 
 const decisionViewSQL = `
@@ -59,11 +75,13 @@ FROM evidences
 WHERE report_id = $1 AND category IN ('BAI', 'LAMPIRAN')
 ORDER BY id`
 
-// ViewDecision mengembalikan proyeksi kasus untuk Pejabat yang akan memutuskan.
+// ViewDecision mengembalikan proyeksi kasus untuk Pejabat yang akan memutuskan
+// atau meninjau riwayat keputusan.
 //
-// Hanya kasus dengan kesimpulan DIAJUKAN pada tahap REKOMENDASI yang dapat
-// dibuka. Kasus yang belum diajukan ditolak 403 (sama seperti GET detail kasus
-// untuk Pejabat); kasus yang sudah melewati tahap ini ditolak 409.
+// Sejak revisi #21/R21 ringkasan tetap terbuka read-only setelah keputusan:
+// status REKOMENDASI, KEPUTUSAN, PEMANTAUAN (legasi), dan SELESAI diizinkan.
+// Kasus yang belum diajukan tetap ditolak 403 (sama seperti GET detail kasus
+// untuk Pejabat).
 func (s *Service) ViewDecision(
 	ctx context.Context,
 	actor Actor,
@@ -81,8 +99,10 @@ func (s *Service) ViewDecision(
 	if !conclusionSubmitted(info) {
 		return nil, httpx.ErrForbidden()
 	}
-	if info.status != string(workflow.Rekomendasi) {
-		return nil, httpx.ErrConflict("Kasus tidak berada pada tahap REKOMENDASI.")
+	switch workflow.Status(info.status) {
+	case workflow.Rekomendasi, workflow.Keputusan, workflow.Pemantauan, workflow.Selesai:
+	default:
+		return nil, httpx.ErrConflict("Kasus tidak berada pada tahap yang dapat ditinjau.")
 	}
 
 	view, err := s.loadDecisionView(ctx, reportID)
@@ -127,11 +147,84 @@ func (s *Service) loadDecisionView(ctx context.Context, reportID int64) (*Decisi
 	}
 	view.Conclusion = conclusion
 
+	reviewSummary, err := s.loadDecisionReview(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	view.Review = reviewSummary
+
+	analyses, err := analysis.LoadViews(ctx, s.pool, reportID)
+	if err != nil {
+		return nil, err
+	}
+	view.Analyses = analyses
+
+	decision, err := s.loadDecisionOptional(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	if decision != nil {
+		decision.Status = view.Status
+	}
+	view.Decision = decision
+
 	evidences, err := s.loadDecisionEvidences(ctx, reportID)
 	if err != nil {
 		return nil, err
 	}
 	view.Evidences = evidences
+	return &view, nil
+}
+
+const decisionReviewSQL = `
+SELECT COALESCE(result, ''), COALESCE(victim_identified, ''),
+       COALESCE(witness_identified, ''), COALESCE(initial_evidence_note, '')
+FROM review_notes
+WHERE report_id = $1`
+
+func (s *Service) loadDecisionReview(ctx context.Context, reportID int64) (*DecisionReview, error) {
+	var result, victim, witness, evidence string
+	err := s.pool.QueryRow(ctx, decisionReviewSQL, reportID).Scan(&result, &victim, &witness, &evidence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decision: baca ringkasan penelaahan: %w", err)
+	}
+	parts := make([]string, 0, 3)
+	for _, part := range []string{victim, witness, evidence} {
+		if strings.TrimSpace(part) != "" {
+			parts = append(parts, part)
+		}
+	}
+	return &DecisionReview{
+		Result:      result,
+		ResultLabel: review.ResultLabel(result),
+		Note:        strings.Join(parts, "\n"),
+	}, nil
+}
+
+func (s *Service) loadDecisionOptional(ctx context.Context, reportID int64) (*DecisionResult, error) {
+	var (
+		view      DecisionResult
+		decidedAt time.Time
+	)
+	err := s.pool.QueryRow(ctx, decisionSQL, reportID).Scan(
+		&view.ID,
+		&view.DecisionType,
+		&view.SanctionDetail,
+		&decidedAt,
+		&view.Official.ID,
+		&view.Official.Name,
+		&view.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decision: baca keputusan: %w", err)
+	}
+	view.DecidedAt = decidedAt.In(deadline.Jakarta).Format(dateLayout)
 	return &view, nil
 }
 

@@ -23,10 +23,28 @@ const (
 	dateLayout          = "2006-01-02"
 )
 
-// SessionParticipantInput adalah satu peserta sesi pemeriksaan.
+// Tipe pihak yang diperiksa pada sesi pemeriksaan (revisi #17).
+const (
+	ExamTypeTerlapor = "TERLAPOR"
+	ExamTypeKorban   = "KORBAN"
+	ExamTypeSaksi    = "SAKSI"
+	ExamTypeAhli     = "AHLI"
+)
+
+var validExamTypes = map[string]struct{}{
+	ExamTypeTerlapor: {},
+	ExamTypeKorban:   {},
+	ExamTypeSaksi:    {},
+	ExamTypeAhli:     {},
+}
+
+// SessionParticipantInput adalah satu peserta sesi pemeriksaan. Peserta wajib
+// mengisi tepat satu dari PartyID atau WitnessID.
 type SessionParticipantInput struct {
-	PartyID int64  `json:"party_id"`
-	Role    string `json:"role"`
+	PartyID   int64  `json:"party_id,omitempty"`
+	WitnessID *int64 `json:"witness_id,omitempty"`
+	ExamType  string `json:"exam_type"`
+	Role      string `json:"role,omitempty"`
 }
 
 // SessionRequest adalah body POST /api/cases/{id}/sessions.
@@ -47,6 +65,7 @@ type SessionInput struct {
 type SessionParticipantView struct {
 	PartyID   int64  `json:"party_id"`
 	Role      string `json:"role"`
+	ExamType  string `json:"exam_type"`
 	PartyType string `json:"party_type"`
 	PartyName string `json:"party_name"`
 }
@@ -87,24 +106,64 @@ func (r SessionRequest) Validate(now time.Time) (SessionInput, *httpx.AppError) 
 	}
 
 	participants := make([]SessionParticipantInput, 0, len(r.Participants))
-	seen := make(map[int64]struct{}, len(r.Participants))
+	seenParty := make(map[int64]struct{}, len(r.Participants))
+	seenWitness := make(map[int64]struct{}, len(r.Participants))
 	for i, item := range r.Participants {
-		role := trimText(item.Role)
-		if item.PartyID <= 0 {
+		examType := trimText(item.ExamType)
+		if _, ok := validExamTypes[examType]; !ok {
+			fields[fmt.Sprintf("participants.%d.exam_type", i)] = "Tipe pihak harus TERLAPOR, KORBAN, SAKSI, atau AHLI."
+		}
+
+		hasParty := item.PartyID > 0
+		if item.PartyID < 0 {
 			fields[fmt.Sprintf("participants.%d.party_id", i)] = "ID pihak tidak valid."
 			continue
 		}
-		if _, duplicate := seen[item.PartyID]; duplicate {
-			fields["participants"] = "Peserta sesi tidak boleh duplikat."
+		hasWitness := item.WitnessID != nil
+		if hasWitness && *item.WitnessID <= 0 {
+			fields[fmt.Sprintf("participants.%d.witness_id", i)] = "ID saksi tidak valid."
 			continue
 		}
-		seen[item.PartyID] = struct{}{}
-		if role == "" {
-			fields[fmt.Sprintf("participants.%d.role", i)] = "Peran peserta wajib diisi."
+		if hasParty == hasWitness {
+			fields[fmt.Sprintf("participants.%d.party_id", i)] = "Isi tepat satu dari party_id atau witness_id."
 			continue
+		}
+
+		if hasParty {
+			if _, duplicate := seenParty[item.PartyID]; duplicate {
+				fields["participants"] = "Peserta sesi tidak boleh duplikat."
+				continue
+			}
+			seenParty[item.PartyID] = struct{}{}
+		} else {
+			if _, duplicate := seenWitness[*item.WitnessID]; duplicate {
+				fields["participants"] = "Peserta sesi tidak boleh duplikat."
+				continue
+			}
+			seenWitness[*item.WitnessID] = struct{}{}
+			if examType != ExamTypeSaksi {
+				fields[fmt.Sprintf("participants.%d.exam_type", i)] = "Peserta dari saksi laporan harus bertipe SAKSI."
+				continue
+			}
+		}
+
+		role := trimText(item.Role)
+		if role == "" {
+			// Peran deskriptif opsional; default mengikuti tipe pihak.
+			role = examType
 		}
 		maxRunesField(fields, fmt.Sprintf("participants.%d.role", i), role, maxSessionRoleRunes)
-		participants = append(participants, SessionParticipantInput{PartyID: item.PartyID, Role: role})
+
+		normalized := SessionParticipantInput{
+			PartyID:  item.PartyID,
+			ExamType: examType,
+			Role:     role,
+		}
+		if hasWitness {
+			witnessID := *item.WitnessID
+			normalized.WitnessID = &witnessID
+		}
+		participants = append(participants, normalized)
 	}
 
 	if len(fields) > 0 {
@@ -119,11 +178,18 @@ func (r SessionRequest) Validate(now time.Time) (SessionInput, *httpx.AppError) 
 	}, nil
 }
 
+type resolvedParticipant struct {
+	PartyID  int64
+	ExamType string
+	Role     string
+}
+
 // CreateSession mencatat sesi pemeriksaan beserta pesertanya (FR-30).
 //
 // Sesi dan peserta ditulis dalam satu transaksi. Setiap party_id harus milik
 // kasus pada path; peserta dari kasus lain ditolak sebagai kesalahan validasi
-// agar tidak ada kebocoran atau pencampuran data antar-kasus.
+// agar tidak ada kebocoran atau pencampuran data antar-kasus. Saksi laporan
+// (witness_id) dimaterialisasi menjadi baris parties(SAKSI) secara idempoten.
 func (s *Service) CreateSession(
 	ctx context.Context,
 	actor Actor,
@@ -149,7 +215,8 @@ func (s *Service) CreateSession(
 			return httpx.ErrConflict("Sesi pemeriksaan hanya dapat dicatat saat status PEMERIKSAAN.")
 		}
 
-		if err := s.ensurePartiesBelong(ctx, tx, reportID, input.Participants); err != nil {
+		participants, err := s.resolveParticipants(ctx, tx, reportID, actor.UserID, input.Participants)
+		if err != nil {
 			return err
 		}
 
@@ -162,11 +229,11 @@ func (s *Service) CreateSession(
 			return fmt.Errorf("review: simpan sesi pemeriksaan: %w", err)
 		}
 
-		for _, participant := range input.Participants {
+		for _, participant := range participants {
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO session_participants (session_id, party_id, role)
-				VALUES ($1, $2, $3)`,
-				sessionID, participant.PartyID, participant.Role,
+				INSERT INTO session_participants (session_id, party_id, role, exam_type)
+				VALUES ($1, $2, $3, $4)`,
+				sessionID, participant.PartyID, participant.Role, participant.ExamType,
 			); err != nil {
 				return fmt.Errorf("review: simpan peserta sesi: %w", err)
 			}
@@ -181,7 +248,7 @@ func (s *Service) CreateSession(
 			IP:        ip,
 			Detail: map[string]any{
 				"session_id":   sessionID,
-				"participants": len(input.Participants),
+				"participants": len(participants),
 			},
 		})
 	})
@@ -192,45 +259,88 @@ func (s *Service) CreateSession(
 	return s.loadSession(ctx, s.pool, sessionID)
 }
 
-// ensurePartiesBelong memastikan seluruh party_id milik kasus ini.
-func (s *Service) ensurePartiesBelong(
+// resolveParticipants memvalidasi kepemilikan pihak/saksi dan memetakan saksi
+// laporan ke baris parties(SAKSI) secara idempoten.
+func (s *Service) resolveParticipants(
 	ctx context.Context,
 	q db.DBTX,
 	reportID int64,
+	actorID int64,
 	participants []SessionParticipantInput,
-) error {
-	ids := make([]int64, len(participants))
+) ([]resolvedParticipant, error) {
+	resolved := make([]resolvedParticipant, 0, len(participants))
+	seen := make(map[int64]struct{}, len(participants))
+
 	for i, participant := range participants {
-		ids[i] = participant.PartyID
-	}
-
-	rows, err := q.Query(ctx,
-		`SELECT id FROM parties WHERE report_id = $1 AND id = ANY($2)`, reportID, ids)
-	if err != nil {
-		return fmt.Errorf("review: periksa pihak sesi: %w", err)
-	}
-	defer rows.Close()
-
-	found := make(map[int64]struct{}, len(ids))
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return fmt.Errorf("review: baca pihak sesi: %w", err)
+		var partyID int64
+		if participant.WitnessID != nil {
+			var name, contact string
+			err := q.QueryRow(ctx, `
+				SELECT name, COALESCE(contact, '')
+				FROM report_witnesses
+				WHERE report_id = $1 AND id = $2`,
+				reportID, *participant.WitnessID,
+			).Scan(&name, &contact)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, httpx.ErrNotFound()
+			}
+			if err != nil {
+				return nil, fmt.Errorf("review: baca saksi laporan: %w", err)
+			}
+			if participant.ExamType != ExamTypeSaksi {
+				return nil, fieldValidation(
+					fmt.Sprintf("participants.%d.exam_type", i),
+					"Peserta dari saksi laporan harus bertipe SAKSI.",
+				)
+			}
+			if err := q.QueryRow(ctx, `
+				INSERT INTO parties (report_id, party_type, name, contact, added_by, witness_id)
+				VALUES ($1, 'SAKSI', $2, NULLIF($3, ''), $4, $5)
+				ON CONFLICT (witness_id) DO UPDATE SET witness_id = EXCLUDED.witness_id
+				RETURNING id`,
+				reportID, name, contact, actorID, *participant.WitnessID,
+			).Scan(&partyID); err != nil {
+				return nil, fmt.Errorf("review: materialisasi saksi: %w", err)
+			}
+		} else {
+			var partyType string
+			err := q.QueryRow(ctx, `
+				SELECT party_type FROM parties
+				WHERE report_id = $1 AND id = $2`,
+				reportID, participant.PartyID,
+			).Scan(&partyType)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, httpx.ErrValidation("Peserta sesi harus pihak pada kasus ini.")
+			}
+			if err != nil {
+				return nil, fmt.Errorf("review: periksa pihak sesi: %w", err)
+			}
+			if partyType != participant.ExamType {
+				return nil, fieldValidation(
+					fmt.Sprintf("participants.%d.exam_type", i),
+					"Tipe pihak diperiksa harus sama dengan tipe pihak kasus.",
+				)
+			}
+			partyID = participant.PartyID
 		}
-		found[id] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("review: iterasi pihak sesi: %w", err)
-	}
 
-	if len(found) != len(ids) {
-		appErr := httpx.ErrValidation("Peserta sesi harus pihak pada kasus ini.")
-		appErr.Fields = map[string]string{
-			"participants": "Peserta sesi harus pihak pada kasus ini.",
+		if _, duplicate := seen[partyID]; duplicate {
+			return nil, fieldValidation("participants", "Peserta sesi tidak boleh duplikat.")
 		}
-		return appErr
+		seen[partyID] = struct{}{}
+		resolved = append(resolved, resolvedParticipant{
+			PartyID:  partyID,
+			ExamType: participant.ExamType,
+			Role:     participant.Role,
+		})
 	}
-	return nil
+	return resolved, nil
+}
+
+func fieldValidation(field, message string) *httpx.AppError {
+	appErr := httpx.ErrValidation(message)
+	appErr.Fields = map[string]string{field: message}
+	return appErr
 }
 
 const sessionByIDSQL = `
@@ -240,7 +350,7 @@ JOIN users u ON u.id = s.examiner_id
 WHERE s.id = $1`
 
 const sessionParticipantsSQL = `
-SELECT sp.party_id, sp.role, p.party_type, COALESCE(p.name, '')
+SELECT sp.party_id, sp.role, sp.exam_type, p.party_type, COALESCE(p.name, '')
 FROM session_participants sp
 JOIN parties p ON p.id = sp.party_id
 WHERE sp.session_id = $1
@@ -279,6 +389,7 @@ func (s *Service) loadSession(ctx context.Context, q db.DBTX, sessionID int64) (
 		if err := rows.Scan(
 			&participant.PartyID,
 			&participant.Role,
+			&participant.ExamType,
 			&participant.PartyType,
 			&participant.PartyName,
 		); err != nil {

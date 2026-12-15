@@ -35,7 +35,9 @@ var (
 		"DILAPORKAN", "PERLU_DILENGKAPI", "PENELAAHAN", "PEMERIKSAAN",
 		"REKOMENDASI", "KEPUTUSAN", "PEMANTAUAN", "SELESAI",
 	}
-	seedStatusWeights = []int{10, 5, 10, 10, 10, 10, 10, 35}
+	// PEMANTAUAN berbobot 0: status legasi (#19/R17), kasus baru tidak lagi
+	// memasuki tahap ini.
+	seedStatusWeights = []int{10, 5, 10, 10, 10, 10, 0, 35}
 
 	seedFaculties = []string{
 		"FRI", "FTE", "FEB", "FIF", "FIT", "FIK", "FTI", "LAINNYA",
@@ -54,7 +56,6 @@ var (
 		"PEMERIKSAAN":      {"DILAPORKAN", "PENELAAHAN", "PEMERIKSAAN"},
 		"REKOMENDASI":      {"DILAPORKAN", "PENELAAHAN", "PEMERIKSAAN", "REKOMENDASI"},
 		"KEPUTUSAN":        {"DILAPORKAN", "PENELAAHAN", "PEMERIKSAAN", "REKOMENDASI", "KEPUTUSAN"},
-		"PEMANTAUAN":       {"DILAPORKAN", "PENELAAHAN", "PEMERIKSAAN", "REKOMENDASI", "KEPUTUSAN", "PEMANTAUAN"},
 		"SELESAI":          {"DILAPORKAN", "PENELAAHAN", "PEMERIKSAAN", "REKOMENDASI", "KEPUTUSAN", "SELESAI"},
 	}
 )

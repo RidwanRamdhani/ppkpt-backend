@@ -70,9 +70,9 @@ func deliveryWritable(status string) bool {
 
 // RecordDelivery mencatat penyampaian hasil kepada pihak terkait (FR-41).
 //
-// Untuk keputusan SANKSI, penyampaian pertama memindahkan kasus dari KEPUTUSAN
-// ke PEMANTAUAN (D11). Keputusan TIDAK_TERBUKTI tetap pada KEPUTUSAN sampai
-// kasus ditutup.
+// Revisi #19/R17: penyampaian tidak lagi memindahkan kasus ke PEMANTAUAN;
+// status tetap KEPUTUSAN (atau PEMANTAUAN untuk kasus legasi) sampai kasus
+// ditutup oleh PJ.
 func (s *Service) RecordDelivery(
 	ctx context.Context,
 	actor Actor,
@@ -124,16 +124,6 @@ func (s *Service) RecordDelivery(
 
 		status = access.status
 		firstDelivery := access.deliveries == 0
-		if *access.decisionType == decisionSanksi &&
-			firstDelivery &&
-			access.status == string(workflow.Keputusan) {
-			if err := s.flow.Transition(ctx, tx, reportID,
-				workflow.Keputusan, workflow.Pemantauan, &actor.UserID,
-			); err != nil {
-				return err
-			}
-			status = string(workflow.Pemantauan)
-		}
 
 		if err := s.audit.Log(ctx, tx, audit.Event{
 			ActorType: audit.ActorUser,
@@ -163,8 +153,5 @@ func (s *Service) RecordDelivery(
 	}
 
 	result.Status = status
-	if status == string(workflow.Pemantauan) {
-		s.notifyStatusChanged(access.reporterEmail, access.caseNumber)
-	}
 	return result, nil
 }

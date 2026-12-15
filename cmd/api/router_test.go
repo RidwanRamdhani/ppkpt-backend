@@ -225,7 +225,8 @@ func TestCaseRoutesTerdaftarDanTerlindungi(t *testing.T) {
 		{http.MethodPut, "/api/cases/1/condition"},
 		{http.MethodPost, "/api/cases/1/referrals"},
 		{http.MethodPut, "/api/cases/1/referrals/2"},
-		{http.MethodPost, "/api/cases/1/recovery"},
+		{http.MethodGet, "/api/cases/1/analyses"},
+		{http.MethodPut, "/api/cases/1/analyses"},
 		{http.MethodPost, "/api/cases/1/conclusion"},
 		{http.MethodPost, "/api/cases/1/conclusion/submit"},
 		{http.MethodGet, "/api/cases/1/decision-view"},
@@ -246,6 +247,13 @@ func TestCaseRoutesTerdaftarDanTerlindungi(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s tanpa sesi: %d, mau 401", route.method, route.path, rec.Code)
 		}
+	}
+}
+
+func TestRouter_RouteRecoveryDinonaktifkan(t *testing.T) {
+	h := newTestRouter(t, true, nil)
+	if rec := send(h, http.MethodPost, "/api/cases/1/recovery", `{}`, testOrigin); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /api/cases/1/recovery = %d, ingin 404 (route dinonaktifkan #19)", rec.Code)
 	}
 }
 
