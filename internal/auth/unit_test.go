@@ -190,6 +190,10 @@ func TestPermissionMatrix(t *testing.T) {
 			t.Errorf("%s harus diizinkan untuk Admin", p)
 		}
 	}
+	if !Allowed(RoleSatgas, PermAssignmentLetterView) || !Allowed(RoleAdmin, PermAssignmentLetterView) ||
+		Allowed(RolePejabat, PermAssignmentLetterView) {
+		t.Errorf("%s harus untuk Satgas dan Admin saja", PermAssignmentLetterView)
+	}
 	if Allowed(RoleSatgas, Permission("tidak.ada")) || Allowed("PELAPOR", PermCaseList) || Allowed("", PermCaseList) {
 		t.Error("default deny dilanggar")
 	}

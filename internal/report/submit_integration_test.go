@@ -62,7 +62,12 @@ func TestIntegrasiSubmitReport(t *testing.T) {
 	}
 	handler := report.NewHandler(svc, captchaVerifier, nil, nil, 20<<20)
 
-	payload, err := json.Marshal(validRequest())
+	submit := validRequest()
+	submit.Reporter.BirthInfo = "Bandung, 1 Januari 2004"
+	submit.Reporter.RelationToVictim = "Teman sekelas"
+	submit.Accused[0].BirthInfo = "Jakarta, 3 Maret 2000"
+	submit.Incidents[0].TimeInfo = "sekitar pukul 19.00"
+	payload, err := json.Marshal(submit)
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
 	}
@@ -119,6 +124,21 @@ func TestIntegrasiSubmitReport(t *testing.T) {
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(result.PIN)); err != nil {
 		t.Errorf("hash PIN tidak cocok dengan PIN respons: %v", err)
+	}
+
+	// Isian opsional untuk Berita Acara ikut tersimpan.
+	var rBirth, rRelation, aBirth, incTime string
+	if err := pool.QueryRow(ctx, `
+		SELECT rp.birth_info, rp.relation_to_victim, p.birth_info, i.time_info
+		FROM reporters rp
+		JOIN parties p ON p.report_id = rp.report_id AND p.party_type = 'TERLAPOR'
+		JOIN incidents i ON i.report_id = rp.report_id
+		WHERE rp.report_id = $1`, reportID).Scan(&rBirth, &rRelation, &aBirth, &incTime); err != nil {
+		t.Fatalf("baca isian berita acara: %v", err)
+	}
+	if rBirth != "Bandung, 1 Januari 2004" || rRelation != "Teman sekelas" ||
+		aBirth != "Jakarta, 3 Maret 2000" || incTime != "sekitar pukul 19.00" {
+		t.Errorf("isian berita acara = %q %q %q %q", rBirth, rRelation, aBirth, incTime)
 	}
 
 	var consentFilled bool

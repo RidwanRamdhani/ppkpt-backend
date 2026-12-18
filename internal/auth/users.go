@@ -16,6 +16,8 @@ type UserOption struct {
 	Name     string `json:"name"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	// NIP dipakai untuk mengisi surat tugas; kosong bila belum diisi.
+	NIP string `json:"nip"`
 }
 
 // ListUserOptions mengembalikan akun aktif, opsional difilter role.
@@ -27,7 +29,7 @@ func (s *Service) ListUserOptions(ctx context.Context, role string) ([]UserOptio
 		return nil, appErr
 	}
 
-	query := `SELECT id, name, username, role FROM users WHERE is_active`
+	query := `SELECT id, name, username, role, COALESCE(nip, '') FROM users WHERE is_active`
 	args := []any{}
 	if role != "" {
 		query += ` AND role = $1`
@@ -44,7 +46,7 @@ func (s *Service) ListUserOptions(ctx context.Context, role string) ([]UserOptio
 	items := make([]UserOption, 0, 8)
 	for rows.Next() {
 		var item UserOption
-		if err := rows.Scan(&item.ID, &item.Name, &item.Username, &item.Role); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Username, &item.Role, &item.NIP); err != nil {
 			return nil, fmt.Errorf("auth: baca daftar akun: %w", err)
 		}
 		items = append(items, item)

@@ -30,14 +30,18 @@ const (
 	ActionNotificationSent = "NOTIFICATION_SENT"
 
 	// Intake, verifikasi, dan pihak.
-	ActionCaseCreated          = "CASE_CREATED"
-	ActionCaseTaken            = "CASE_TAKEN"
-	ActionCaseAssigned         = "CASE_ASSIGNED"
-	ActionCaseDeadlineSet      = "CASE_DEADLINE_SET"
-	ActionCaseViewed           = "CASE_VIEWED"
-	ActionVerificationRecorded = "VERIFICATION_RECORDED"
-	ActionPartyAdded           = "PARTY_ADDED"
-	ActionPartyUpdated         = "PARTY_UPDATED"
+	ActionCaseCreated                = "CASE_CREATED"
+	ActionCaseTaken                  = "CASE_TAKEN"
+	ActionCaseAssigned               = "CASE_ASSIGNED"
+	ActionCaseDeadlineSet            = "CASE_DEADLINE_SET"
+	ActionAssignmentLetterIssued     = "ASSIGNMENT_LETTER_ISSUED"
+	ActionAssignmentLetterDownloaded = "ASSIGNMENT_LETTER_DOWNLOADED"
+	ActionAssignmentLetterSigned     = "ASSIGNMENT_LETTER_SIGNED"
+	ActionMinutesGenerated           = "MINUTES_GENERATED"
+	ActionCaseViewed                 = "CASE_VIEWED"
+	ActionVerificationRecorded       = "VERIFICATION_RECORDED"
+	ActionPartyAdded                 = "PARTY_ADDED"
+	ActionPartyUpdated               = "PARTY_UPDATED"
 
 	// Penelaahan dan pemeriksaan.
 	ActionReviewRecorded      = "REVIEW_RECORDED"

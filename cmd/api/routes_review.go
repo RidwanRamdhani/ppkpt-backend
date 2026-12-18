@@ -29,4 +29,14 @@ func registerReviewRoutes(mux *http.ServeMux, deps Dependencies) {
 		deps.Auth.Protect(auth.PermCaseExamine, http.HandlerFunc(handler.CreateSession)))
 	mux.Handle("POST /api/cases/{id}/evidences",
 		deps.Auth.Protect(auth.PermCaseExamine, http.HandlerFunc(handler.UploadEvidence)))
+
+	// Berita Acara Pengaduan dibuat sistem dari data kasus (menggantikan
+	// unggah manual BAI di UI). Disimpan sebagai berkas BAI.
+	minutes := review.NewMinutesHandler(svc, deps.Logger)
+	mux.Handle("GET /api/cases/{id}/minutes/draft",
+		deps.Auth.Protect(auth.PermCaseExamine, http.HandlerFunc(minutes.Draft)))
+	mux.Handle("POST /api/cases/{id}/minutes/preview",
+		deps.Auth.Protect(auth.PermCaseExamine, http.HandlerFunc(minutes.Preview)))
+	mux.Handle("POST /api/cases/{id}/minutes",
+		deps.Auth.Protect(auth.PermCaseExamine, http.HandlerFunc(minutes.Save)))
 }

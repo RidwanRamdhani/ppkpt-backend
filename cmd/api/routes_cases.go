@@ -36,6 +36,23 @@ func registerCaseRoutes(mux *http.ServeMux, deps Dependencies) {
 		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(handler.Assign)))
 	mux.Handle("GET /api/cases/{id}/assignments",
 		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(handler.ListAssignments)))
+
+	// Surat Tugas penugasan: pratinjau, upload versi bertanda tangan, dan daftar
+	// draf (admin); metadata & PDF (Satgas hanya versi bertanda tangan).
+	letters := cases.NewLetterHandler(svc, deps.Logger)
+	mux.Handle("POST /api/cases/{id}/assignment-letter/preview",
+		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(letters.Preview)))
+	mux.Handle("GET /api/cases/{id}/assignment-letter",
+		deps.Auth.Protect(auth.PermAssignmentLetterView, http.HandlerFunc(letters.Latest)))
+	mux.Handle("GET /api/cases/{id}/assignment-letter/pdf",
+		deps.Auth.Protect(auth.PermAssignmentLetterView, http.HandlerFunc(letters.Download)))
+	mux.Handle("POST /api/cases/{id}/assignment-letter/signed",
+		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(letters.UploadSigned)))
+	mux.Handle("GET /api/admin/assignment-letter-defaults",
+		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(letters.Defaults)))
+	mux.Handle("GET /api/admin/assignment-letters/pending",
+		deps.Auth.Protect(auth.PermCaseAssign, http.HandlerFunc(letters.Pending)))
+
 	mux.Handle("POST /api/cases/{id}/verification",
 		deps.Auth.Protect(auth.PermCaseVerify, http.HandlerFunc(handler.Verify)))
 	mux.Handle("POST /api/cases/{id}/parties",

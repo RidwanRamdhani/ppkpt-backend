@@ -27,11 +27,16 @@ const (
 // Sejak tenggat diatur per kasus, admin wajib mengirim tanggal tenggat
 // penelaahan dan pemeriksaan saat menugaskan. Tanggal memakai format
 // YYYY-MM-DD dan disimpan sebagai akhir hari WIB.
+//
+// Letter berisi data Surat Tugas. Form admin selalu mengirimnya sehingga
+// setiap penugasan menerbitkan surat tugas; di API field ini opsional agar
+// klien lama tetap berfungsi.
 type AssignInput struct {
-	UserID      int64  `json:"user_id"`
-	Note        string `json:"note"`
-	ReviewDueAt string `json:"review_due_at"`
-	ExamDueAt   string `json:"exam_due_at"`
+	UserID      int64        `json:"user_id"`
+	Note        string       `json:"note"`
+	ReviewDueAt string       `json:"review_due_at"`
+	ExamDueAt   string       `json:"exam_due_at"`
+	Letter      *LetterInput `json:"letter,omitempty"`
 }
 
 // AssignResult adalah respons POST /api/cases/{id}/assign.
@@ -40,6 +45,11 @@ type AssignResult struct {
 	AssignedAt  time.Time `json:"assigned_at"`
 	ReviewDueAt time.Time `json:"review_due_at"`
 	ExamDueAt   time.Time `json:"exam_due_at"`
+	// Letter terisi bila penugasan menerbitkan surat tugas.
+	Letter *LetterSummary `json:"letter,omitempty"`
+	// Pending true berarti PJ belum ditetapkan: menunggu surat tugas
+	// bertanda tangan diunggah.
+	Pending bool `json:"pending"`
 }
 
 // AssignmentView adalah satu baris riwayat penugasan.
@@ -89,28 +99,34 @@ func (s *Service) Assign(
 	fields := make(map[string]string)
 	reviewDue := parseDueDate(input.ReviewDueAt, "review_due_at", "Tenggat penelaahan", s.now(), fields)
 	examDue := parseDueDate(input.ExamDueAt, "exam_due_at", "Tenggat pemeriksaan", s.now(), fields)
+	dueErrors := len(fields)
+	var letterIn validLetter
+	if input.Letter != nil {
+		letterIn = validateLetter(*input.Letter, input.UserID, fields)
+	}
 	if len(fields) > 0 {
-		appErr := httpx.ErrValidation("Tenggat kasus belum lengkap atau tidak valid.")
+		message := "Tenggat kasus belum lengkap atau tidak valid."
+		if len(fields) > dueErrors {
+			message = "Data penugasan atau surat tugas belum lengkap atau tidak valid."
+		}
+		appErr := httpx.ErrValidation(message)
 		appErr.Fields = fields
 		return AssignResult{}, appErr
 	}
 
 	var (
 		result       AssignResult
-		previousID   *int64
-		assignmentID int64
 		assigneeName string
+		issued       *LetterSummary
 	)
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var (
-			status            string
-			previousReviewDue *time.Time
-			previousExamDue   *time.Time
+			status     string
+			caseNumber string
 		)
 		err := tx.QueryRow(ctx,
-			`SELECT status, assigned_to, review_due_at, exam_due_at
-			 FROM reports WHERE id = $1 FOR UPDATE`,
-			reportID).Scan(&status, &previousID, &previousReviewDue, &previousExamDue)
+			`SELECT status, case_number FROM reports WHERE id = $1 FOR UPDATE`,
+			reportID).Scan(&status, &caseNumber)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.ErrNotFound()
 		}
@@ -121,80 +137,35 @@ func (s *Service) Assign(
 			return httpx.ErrConflict("Kasus sudah selesai dan tidak dapat ditugaskan.")
 		}
 
-		var name string
-		err = tx.QueryRow(ctx,
-			`SELECT name FROM users WHERE id = $1 AND role = $2 AND is_active`,
-			input.UserID, auth.RoleSatgas).Scan(&name)
-		if errors.Is(err, pgx.ErrNoRows) {
-			appErr := httpx.ErrValidation("Petugas yang dipilih tidak valid.")
-			appErr.Fields = map[string]string{"user_id": "Petugas harus akun Satgas yang aktif."}
-			return appErr
-		}
+		name, err := activeSatgasName(ctx, tx, input.UserID)
 		if err != nil {
-			return fmt.Errorf("cases: periksa petugas: %w", err)
+			return err
 		}
 		assigneeName = name
 
-		var noteArg any
-		if note != "" {
-			noteArg = note
-		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO case_assignments (case_id, assigned_to, assigned_by, note)
-			VALUES ($1, $2, $3, $4)
-			RETURNING id, assigned_at`,
-			reportID, input.UserID, actor.UserID, noteArg,
-		).Scan(&assignmentID, &result.AssignedAt); err != nil {
-			return fmt.Errorf("cases: simpan riwayat penugasan: %w", err)
+		pending := assignment{
+			userID:    input.UserID,
+			userName:  name,
+			note:      note,
+			reviewDue: reviewDue,
+			examDue:   examDue,
 		}
 
-		if _, err := tx.Exec(ctx,
-			`UPDATE reports
-			 SET assigned_to = $2, review_due_at = $3, exam_due_at = $4, updated_at = now()
-			 WHERE id = $1`,
-			reportID, input.UserID, reviewDue, examDue); err != nil {
-			return fmt.Errorf("cases: tetapkan penanggung jawab: %w", err)
+		// Dengan surat tugas, PJ BELUM ditetapkan: penugasan disimpan pada surat
+		// dan baru diterapkan setelah versi bertanda tangan diunggah.
+		if input.Letter != nil {
+			summary, err := s.issueLetter(ctx, tx, actor, reportID, caseNumber, letterIn, pending, ip)
+			if err != nil {
+				return err
+			}
+			issued = &summary
+			result.AssignedAt = summary.IssuedAt
+			return nil
 		}
 
-		detail := map[string]any{
-			"to_user_id":    input.UserID,
-			"to_user_name":  name,
-			"assignment_id": assignmentID,
-		}
-		if previousID != nil {
-			detail["from_user_id"] = *previousID
-		}
-		if err := s.audit.Log(ctx, tx, audit.Event{
-			ActorType: audit.ActorUser,
-			UserID:    &actor.UserID,
-			Action:    audit.ActionCaseAssigned,
-			Entity:    "report",
-			EntityID:  &reportID,
-			IP:        ip,
-			Detail:    detail,
-		}); err != nil {
-			return err
-		}
-
-		deadlineDetail := map[string]any{
-			"review_due_at": reviewDue.Format(dueDateLayout),
-			"exam_due_at":   examDue.Format(dueDateLayout),
-		}
-		if previousReviewDue != nil {
-			deadlineDetail["from_review_due_at"] = previousReviewDue.In(deadline.Jakarta).Format(dueDateLayout)
-		}
-		if previousExamDue != nil {
-			deadlineDetail["from_exam_due_at"] = previousExamDue.In(deadline.Jakarta).Format(dueDateLayout)
-		}
-		return s.audit.Log(ctx, tx, audit.Event{
-			ActorType: audit.ActorUser,
-			UserID:    &actor.UserID,
-			Action:    audit.ActionCaseDeadlineSet,
-			Entity:    "report",
-			EntityID:  &reportID,
-			IP:        ip,
-			Detail:    deadlineDetail,
-		})
+		assignedAt, _, err := s.applyAssignment(ctx, tx, actor, reportID, pending, ip)
+		result.AssignedAt = assignedAt
+		return err
 	})
 	if err != nil {
 		return AssignResult{}, err
@@ -202,7 +173,128 @@ func (s *Service) Assign(
 	result.AssignedTo = Assignee{ID: input.UserID, Name: assigneeName}
 	result.ReviewDueAt = reviewDue
 	result.ExamDueAt = examDue
+	if issued != nil {
+		result.Letter = issued
+		result.Pending = true
+	}
 	return result, nil
+}
+
+// assignment adalah penugasan PJ yang akan diterapkan ke kasus.
+type assignment struct {
+	userID    int64
+	userName  string
+	note      string
+	reviewDue time.Time
+	examDue   time.Time
+}
+
+// activeSatgasName memastikan userID adalah akun Satgas aktif.
+func activeSatgasName(ctx context.Context, tx pgx.Tx, userID int64) (string, error) {
+	var name string
+	err := tx.QueryRow(ctx,
+		`SELECT name FROM users WHERE id = $1 AND role = $2 AND is_active`,
+		userID, auth.RoleSatgas).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		appErr := httpx.ErrValidation("Petugas yang dipilih tidak valid.")
+		appErr.Fields = map[string]string{"user_id": "Petugas harus akun Satgas yang aktif."}
+		return "", appErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("cases: periksa petugas: %w", err)
+	}
+	return name, nil
+}
+
+// applyAssignment menetapkan PJ dan tenggat kasus: menulis riwayat
+// case_assignments, memperbarui reports, dan mencatat audit. Pemanggil wajib
+// sudah mengunci baris reports (FOR UPDATE) dalam tx yang sama.
+func (s *Service) applyAssignment(
+	ctx context.Context,
+	tx pgx.Tx,
+	actor Actor,
+	reportID int64,
+	a assignment,
+	ip string,
+) (time.Time, int64, error) {
+	var (
+		previousID        *int64
+		previousReviewDue *time.Time
+		previousExamDue   *time.Time
+	)
+	if err := tx.QueryRow(ctx,
+		`SELECT assigned_to, review_due_at, exam_due_at FROM reports WHERE id = $1`,
+		reportID).Scan(&previousID, &previousReviewDue, &previousExamDue); err != nil {
+		return time.Time{}, 0, fmt.Errorf("cases: baca penugasan lama: %w", err)
+	}
+
+	var noteArg any
+	if a.note != "" {
+		noteArg = a.note
+	}
+	var (
+		assignmentID int64
+		assignedAt   time.Time
+	)
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO case_assignments (case_id, assigned_to, assigned_by, note)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id, assigned_at`,
+		reportID, a.userID, actor.UserID, noteArg,
+	).Scan(&assignmentID, &assignedAt); err != nil {
+		return time.Time{}, 0, fmt.Errorf("cases: simpan riwayat penugasan: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE reports
+		 SET assigned_to = $2, review_due_at = $3, exam_due_at = $4, updated_at = now()
+		 WHERE id = $1`,
+		reportID, a.userID, a.reviewDue, a.examDue); err != nil {
+		return time.Time{}, 0, fmt.Errorf("cases: tetapkan penanggung jawab: %w", err)
+	}
+
+	detail := map[string]any{
+		"to_user_id":    a.userID,
+		"to_user_name":  a.userName,
+		"assignment_id": assignmentID,
+	}
+	if previousID != nil {
+		detail["from_user_id"] = *previousID
+	}
+	if err := s.audit.Log(ctx, tx, audit.Event{
+		ActorType: audit.ActorUser,
+		UserID:    &actor.UserID,
+		Action:    audit.ActionCaseAssigned,
+		Entity:    "report",
+		EntityID:  &reportID,
+		IP:        ip,
+		Detail:    detail,
+	}); err != nil {
+		return time.Time{}, 0, err
+	}
+
+	deadlineDetail := map[string]any{
+		"review_due_at": a.reviewDue.In(deadline.Jakarta).Format(dueDateLayout),
+		"exam_due_at":   a.examDue.In(deadline.Jakarta).Format(dueDateLayout),
+	}
+	if previousReviewDue != nil {
+		deadlineDetail["from_review_due_at"] = previousReviewDue.In(deadline.Jakarta).Format(dueDateLayout)
+	}
+	if previousExamDue != nil {
+		deadlineDetail["from_exam_due_at"] = previousExamDue.In(deadline.Jakarta).Format(dueDateLayout)
+	}
+	if err := s.audit.Log(ctx, tx, audit.Event{
+		ActorType: audit.ActorUser,
+		UserID:    &actor.UserID,
+		Action:    audit.ActionCaseDeadlineSet,
+		Entity:    "report",
+		EntityID:  &reportID,
+		IP:        ip,
+		Detail:    deadlineDetail,
+	}); err != nil {
+		return time.Time{}, 0, err
+	}
+	return assignedAt, assignmentID, nil
 }
 
 // parseDueDate memvalidasi tanggal tenggat YYYY-MM-DD dan mengubahnya menjadi

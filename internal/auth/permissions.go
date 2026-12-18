@@ -34,33 +34,37 @@ const (
 	PermAuditView  Permission = "audit.view"
 	PermUserList   Permission = "user.list"
 	PermMasterView Permission = "master.view"
+
+	// Surat tugas penugasan: dibaca Satgas dan admin.
+	PermAssignmentLetterView Permission = "assignment_letter.view"
 )
 
 var permissionMatrix = map[Permission][]string{
-	PermManualReportCreate: {RoleSatgas},
-	PermCaseList:           {RoleSatgas, RolePejabat, RoleAdmin},
-	PermCaseView:           {RoleSatgas, RolePejabat}, // pejabat: hanya kasus yang diajukan
-	PermCaseAssign:         {RoleAdmin},
-	PermCaseVerify:         {RoleSatgas},
-	PermPartyWrite:         {RoleSatgas},
-	PermCaseReview:         {RoleSatgas},
-	PermCaseExamine:        {RoleSatgas},
-	PermCaseCondition:      {RoleSatgas},
-	PermCaseReferral:       {RoleSatgas},
-	PermCaseRecovery:       {RoleSatgas},
-	PermConclusionWrite:    {RoleSatgas},
-	PermConclusionSubmit:   {RoleSatgas},
-	PermDecisionView:       {RolePejabat},
-	PermDecisionRecord:     {RolePejabat},
-	PermDecisionHistory:    {RolePejabat},
-	PermDeliveryRecord:     {RoleSatgas},
-	PermCaseClose:          {RoleSatgas},
-	PermEvidenceDownload:   {RoleSatgas, RolePejabat}, // pejabat: lampiran kasus yang diajukan
-	PermDashboardView:      {RoleSatgas, RolePejabat},
-	PermDashboardWorkload:  {RoleSatgas}, // beban kasus per anggota bersifat operasional
-	PermAuditView:          {RoleAdmin},
-	PermUserList:           {RoleAdmin},
-	PermMasterView:         {RoleSatgas, RolePejabat, RoleAdmin},
+	PermManualReportCreate:   {RoleSatgas},
+	PermCaseList:             {RoleSatgas, RolePejabat, RoleAdmin},
+	PermCaseView:             {RoleSatgas, RolePejabat}, // pejabat: hanya kasus yang diajukan
+	PermCaseAssign:           {RoleAdmin},
+	PermCaseVerify:           {RoleSatgas},
+	PermPartyWrite:           {RoleSatgas},
+	PermCaseReview:           {RoleSatgas},
+	PermCaseExamine:          {RoleSatgas},
+	PermCaseCondition:        {RoleSatgas},
+	PermCaseReferral:         {RoleSatgas},
+	PermCaseRecovery:         {RoleSatgas},
+	PermConclusionWrite:      {RoleSatgas},
+	PermConclusionSubmit:     {RoleSatgas},
+	PermDecisionView:         {RolePejabat},
+	PermDecisionRecord:       {RolePejabat},
+	PermDecisionHistory:      {RolePejabat},
+	PermDeliveryRecord:       {RoleSatgas},
+	PermCaseClose:            {RoleSatgas},
+	PermEvidenceDownload:     {RoleSatgas, RolePejabat}, // pejabat: lampiran kasus yang diajukan
+	PermDashboardView:        {RoleSatgas, RolePejabat},
+	PermDashboardWorkload:    {RoleSatgas}, // beban kasus per anggota bersifat operasional
+	PermAuditView:            {RoleAdmin},
+	PermUserList:             {RoleAdmin},
+	PermMasterView:           {RoleSatgas, RolePejabat, RoleAdmin},
+	PermAssignmentLetterView: {RoleSatgas, RoleAdmin},
 }
 
 // Allowed melaporkan apakah role boleh melakukan aksi. Aksi yang tidak

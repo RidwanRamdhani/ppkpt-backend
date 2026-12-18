@@ -7,6 +7,7 @@
 package evidence
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -437,4 +438,40 @@ func validationError(field, message string) *httpx.AppError {
 	appErr := httpx.ErrValidation(message)
 	appErr.Fields = map[string]string{field: message}
 	return appErr
+}
+
+// StoreGenerated menyimpan dokumen yang dibuat sistem (mis. PDF berita
+// acara) ke object storage dengan aturan yang sama seperti unggahan: object
+// key acak dan batas ukuran. Polanya sama dengan StoreFiles: panggil
+// cleanup bila transaksi metadata gagal.
+func (s *Service) StoreGenerated(ctx context.Context, filename, mimeType, ext string, data []byte) ([]Stored, func(), error) {
+	if len(data) == 0 || int64(len(data)) > s.maxUploadBytes {
+		return nil, nil, validationError("evidences", "Dokumen tidak valid atau melebihi batas ukuran.")
+	}
+	key, err := newObjectKey(ext)
+	if err != nil {
+		return nil, nil, fmt.Errorf("evidence: buat object key: %w", err)
+	}
+
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			defer cancel()
+			if err := s.store.Remove(rmCtx, key); err != nil {
+				s.logger.Error("gagal menghapus objek yatim", "object_key", key, "err", err)
+			}
+		})
+	}
+
+	if err := s.store.Put(ctx, key, bytes.NewReader(data), int64(len(data)), mimeType); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("evidence: unggah dokumen: %w", err)
+	}
+	return []Stored{{
+		StoredName:   key,
+		OriginalName: SanitizeFilename(filename),
+		MimeType:     mimeType,
+		SizeBytes:    int64(len(data)),
+	}}, cleanup, nil
 }

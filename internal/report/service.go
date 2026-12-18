@@ -293,8 +293,9 @@ func insertReport(ctx context.Context, tx pgx.Tx, sub Submission, caseNumber, pi
 func insertReporter(ctx context.Context, tx pgx.Tx, reportID int64, r ReporterInput) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO reporters
-			(report_id, name, age, gender, id_number, category, institution, faculty, program, phone, email)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			(report_id, name, age, gender, id_number, category, institution, faculty, program, phone, email,
+			 birth_info, relation_to_victim)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		reportID,
 		r.Name,
 		r.Age,
@@ -306,6 +307,8 @@ func insertReporter(ctx context.Context, tx pgx.Tx, reportID int64, r ReporterIn
 		nullIfEmpty(r.Program),
 		nullIfEmpty(r.Phone),
 		nullIfEmpty(r.Email),
+		nullIfEmpty(r.BirthInfo),
+		nullIfEmpty(r.RelationToVictim),
 	)
 	if err != nil {
 		return fmt.Errorf("report: simpan pelapor: %w", err)
@@ -342,14 +345,16 @@ func partyFromReporter(r ReporterInput) PersonInput {
 		Faculty:     r.Faculty,
 		Program:     r.Program,
 		Contact:     r.Phone,
+		BirthInfo:   r.BirthInfo,
 	}
 }
 
 func insertParty(ctx context.Context, tx pgx.Tx, reportID int64, partyType string, p PersonInput) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO parties
-			(report_id, party_type, name, gender, id_number, category, institution, faculty, program, contact, relation_to_other)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			(report_id, party_type, name, gender, id_number, category, institution, faculty, program, contact, relation_to_other,
+			 birth_info)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
 		reportID,
 		partyType,
 		p.Name,
@@ -361,6 +366,7 @@ func insertParty(ctx context.Context, tx pgx.Tx, reportID int64, partyType strin
 		nullIfEmpty(p.Program),
 		nullIfEmpty(p.Contact),
 		nullIfEmpty(p.RelationToOther),
+		nullIfEmpty(p.BirthInfo),
 	)
 	if err != nil {
 		return fmt.Errorf("report: simpan pihak %s: %w", partyType, err)
@@ -374,9 +380,9 @@ func insertIncident(ctx context.Context, tx pgx.Tx, reportID int64, inc Incident
 		dateEnd = *inc.DateEnd
 	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO incidents (report_id, date_start, date_end, description, location)
-		VALUES ($1, $2, $3, $4, $5)`,
-		reportID, inc.DateStart, dateEnd, inc.Description, inc.Location)
+		INSERT INTO incidents (report_id, date_start, date_end, description, location, time_info)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		reportID, inc.DateStart, dateEnd, inc.Description, inc.Location, nullIfEmpty(inc.TimeInfo))
 	if err != nil {
 		return fmt.Errorf("report: simpan kejadian: %w", err)
 	}

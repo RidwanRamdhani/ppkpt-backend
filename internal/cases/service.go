@@ -161,7 +161,11 @@ func (s *Service) List(ctx context.Context, actor Actor, f Filter) (ListPage, er
 	case "me":
 		add("r.assigned_to = $%d", actor.UserID)
 	case "none":
-		where = append(where, "r.assigned_to IS NULL")
+		// Kasus yang surat tugasnya menunggu tanda tangan sudah punya calon PJ,
+		// sehingga tidak ditampilkan sebagai "belum ditugaskan".
+		where = append(where, `r.assigned_to IS NULL AND NOT EXISTS (
+			SELECT 1 FROM assignment_letters al
+			WHERE al.case_id = r.id AND al.signed_at IS NULL AND al.assignee_id IS NOT NULL)`)
 	}
 
 	if f.NeedsAction {

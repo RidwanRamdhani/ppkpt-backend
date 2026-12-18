@@ -53,6 +53,9 @@ type ReporterInput struct {
 	Program     string `json:"program"`
 	Phone       string `json:"phone"`
 	Email       string `json:"email"`
+	// Opsional, untuk Berita Acara Pengaduan.
+	BirthInfo        string `json:"birth_info"`
+	RelationToVictim string `json:"relation_to_victim"`
 }
 
 // PersonInput adalah identitas korban/terlapor (boleh tidak lengkap untuk
@@ -67,6 +70,8 @@ type PersonInput struct {
 	Program         string `json:"program"`
 	Contact         string `json:"contact"`
 	RelationToOther string `json:"relation_to_other"`
+	// Opsional: tempat, tanggal lahir (teks bebas) untuk Berita Acara.
+	BirthInfo string `json:"birth_info"`
 }
 
 // IncidentRequest adalah satu kejadian; tanggal memakai format YYYY-MM-DD.
@@ -75,6 +80,8 @@ type IncidentRequest struct {
 	DateEnd     string `json:"date_end"`
 	Location    string `json:"location"`
 	Description string `json:"description"`
+	// Opsional: waktu/jam kejadian (teks bebas), mis. "sekitar pukul 19.00".
+	TimeInfo string `json:"time_info"`
 }
 
 // EvidenceLinkRequest adalah satu tautan bukti (#4, R10). Dipakai terutama
@@ -116,6 +123,7 @@ type Incident struct {
 	DateEnd     *time.Time
 	Location    string
 	Description string
+	TimeInfo    string
 }
 
 // EvidenceLink adalah tautan bukti yang sudah divalidasi.
@@ -143,6 +151,8 @@ const (
 	maxEmailRunes        = 120
 	maxContactRunes      = 120
 	maxRelationRunes     = 100
+	maxBirthInfoRunes    = 100
+	maxTimeInfoRunes     = 50
 	maxInvolvementRunes  = 100
 	maxLocationRunes     = 200
 	maxReportedToRunes   = 150
@@ -376,6 +386,8 @@ func validateReporter(v *validator, r ReporterInput, opts ValidationOptions) {
 	if r.Email != "" && !validEmail(r.Email) {
 		v.add("reporter.email", "Alamat email tidak valid.")
 	}
+	v.maxRunes("reporter.birth_info", r.BirthInfo, maxBirthInfoRunes)
+	v.maxRunes("reporter.relation_to_victim", r.RelationToVictim, maxRelationRunes)
 }
 
 // validateGender memaksa nilai gender ke enum tertutup. required=false dipakai
@@ -406,6 +418,7 @@ func validatePerson(v *validator, prefix string, p PersonInput) {
 	v.maxRunes(prefix+".program", p.Program, maxProgramRunes)
 	v.maxRunes(prefix+".contact", p.Contact, maxContactRunes)
 	v.maxRunes(prefix+".relation_to_other", p.RelationToOther, maxRelationRunes)
+	v.maxRunes(prefix+".birth_info", p.BirthInfo, maxBirthInfoRunes)
 }
 
 func validateIncident(now time.Time, inc IncidentRequest, prefix string, v *validator) (Incident, error) {
@@ -427,7 +440,9 @@ func validateIncident(now time.Time, inc IncidentRequest, prefix string, v *vali
 		DateStart:   start,
 		Location:    strings.TrimSpace(inc.Location),
 		Description: strings.TrimSpace(inc.Description),
+		TimeInfo:    strings.TrimSpace(inc.TimeInfo),
 	}
+	v.maxRunes(prefix+".time_info", parsed.TimeInfo, maxTimeInfoRunes)
 
 	if endRaw := strings.TrimSpace(inc.DateEnd); endRaw != "" {
 		end, err := time.ParseInLocation("2006-01-02", endRaw, jakartaZone)
@@ -532,6 +547,8 @@ func (r ReporterInput) normalized() ReporterInput {
 	r.Program = strings.TrimSpace(r.Program)
 	r.Phone = normalizePhone(r.Phone)
 	r.Email = strings.TrimSpace(r.Email)
+	r.BirthInfo = strings.TrimSpace(r.BirthInfo)
+	r.RelationToVictim = strings.TrimSpace(r.RelationToVictim)
 	return r
 }
 
@@ -553,6 +570,7 @@ func (p PersonInput) normalized() PersonInput {
 	p.Program = strings.TrimSpace(p.Program)
 	p.Contact = strings.TrimSpace(p.Contact)
 	p.RelationToOther = strings.TrimSpace(p.RelationToOther)
+	p.BirthInfo = strings.TrimSpace(p.BirthInfo)
 	return p
 }
 

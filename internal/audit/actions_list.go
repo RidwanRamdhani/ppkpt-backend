@@ -11,6 +11,8 @@ func AllActions() []string {
 		ActionReportSubmitted, ActionReportCompleted, ActionStatusChecked,
 		ActionStatusChanged, ActionNotificationSent,
 		ActionCaseCreated, ActionCaseTaken, ActionCaseAssigned, ActionCaseDeadlineSet, ActionCaseViewed,
+		ActionAssignmentLetterIssued, ActionAssignmentLetterSigned, ActionAssignmentLetterDownloaded,
+		ActionMinutesGenerated,
 		ActionVerificationRecorded, ActionPartyAdded, ActionPartyUpdated,
 		ActionReviewRecorded, ActionReviewContinued, ActionReviewClosed,
 		ActionExamSessionCreated, ActionEvidenceUploaded, ActionEvidenceDownloaded,
