@@ -68,3 +68,44 @@ func TestSendStatusUpdate_TidakMembocorkanStatus(t *testing.T) {
 		t.Errorf("body membocorkan status internal: %q", body)
 	}
 }
+
+type fakeAttachmentSender struct {
+	fakeSender
+	filename    string
+	contentType string
+	data        []byte
+}
+
+func (f *fakeAttachmentSender) SendWithAttachment(to, subject, body, filename, contentType string, data []byte) {
+	f.Send(to, subject, body)
+	f.filename, f.contentType, f.data = filename, contentType, data
+}
+
+func TestSendAssignmentLetter_MelampirkanPDF(t *testing.T) {
+	sender := &fakeAttachmentSender{}
+	svc := New(sender, nil)
+
+	svc.SendAssignmentLetter("satgas@example.test", "Satgas <A>", "20481735", "001/ST/2026", "Surat-Tugas-20481735.pdf", []byte("%PDF"))
+
+	if len(sender.emails) != 1 {
+		t.Fatalf("email terkirim = %d, mau 1", len(sender.emails))
+	}
+	email := sender.emails[0]
+	if !strings.Contains(email.body, "20481735") || !strings.Contains(email.body, "001/ST/2026") {
+		t.Errorf("body tidak memuat nomor kasus/surat: %q", email.body)
+	}
+	if strings.Contains(email.body, "<A>") {
+		t.Errorf("nama tidak di-escape: %q", email.body)
+	}
+	if sender.contentType != "application/pdf" || string(sender.data) != "%PDF" || sender.filename == "" {
+		t.Errorf("lampiran = %q %q %q", sender.filename, sender.contentType, sender.data)
+	}
+}
+
+func TestSendAssignmentLetter_TanpaDukunganLampiranTetapMengirim(t *testing.T) {
+	sender := &fakeSender{}
+	New(sender, nil).SendAssignmentLetter("satgas@example.test", "Satgas", "20481735", "001/ST/2026", "x.pdf", []byte("%PDF"))
+	if len(sender.emails) != 1 {
+		t.Fatalf("email terkirim = %d, mau 1", len(sender.emails))
+	}
+}

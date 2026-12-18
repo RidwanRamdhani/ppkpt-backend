@@ -10,12 +10,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,11 +118,28 @@ func (m *Mailer) Wait() {
 // Send memasukkan email ke antrean tanpa memblokir handler HTTP. Bila antrean
 // penuh, email dibuang dan dicatat ke log agar respons pengguna tetap cepat.
 func (m *Mailer) Send(to, subject, body string) {
+	m.enqueue(to, subject, body, nil)
+}
+
+// Attachment adalah satu berkas lampiran email.
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
+// SendWithAttachment sama seperti Send, tetapi menyertakan satu lampiran
+// (mis. PDF surat tugas). Pesan disusun sebagai multipart/mixed.
+func (m *Mailer) SendWithAttachment(to, subject, body, filename, contentType string, data []byte) {
+	m.enqueue(to, subject, body, &Attachment{Filename: filename, ContentType: contentType, Data: data})
+}
+
+func (m *Mailer) enqueue(to, subject, body string, att *Attachment) {
 	if m == nil {
 		return
 	}
 
-	msg, err := m.compose(to, subject, body)
+	msg, err := m.compose(to, subject, body, att)
 	if err != nil {
 		m.logger.Warn("email tidak dapat disusun", "to", maskEmail(to), "err", err)
 		return
@@ -132,7 +153,9 @@ func (m *Mailer) Send(to, subject, body string) {
 }
 
 // compose memvalidasi alamat, mencegah injeksi header, dan menyusun pesan MIME.
-func (m *Mailer) compose(to, subject, body string) (outgoing, error) {
+// Tanpa lampiran, pesan berupa text/html tunggal; dengan lampiran, pesan
+// berupa multipart/mixed (HTML + berkas base64).
+func (m *Mailer) compose(to, subject, body string, att *Attachment) (outgoing, error) {
 	recipient, err := mail.ParseAddress(strings.TrimSpace(to))
 	if err != nil {
 		return outgoing{}, fmt.Errorf("alamat penerima tidak valid: %w", err)
@@ -149,12 +172,67 @@ func (m *Mailer) compose(to, subject, body string) (outgoing, error) {
 	writeHeader(&buf, "Subject", mime.QEncoding.Encode("utf-8", subject))
 	writeHeader(&buf, "Date", time.Now().Format(time.RFC1123Z))
 	writeHeader(&buf, "MIME-Version", "1.0")
-	writeHeader(&buf, "Content-Type", `text/html; charset="utf-8"`)
-	writeHeader(&buf, "Content-Transfer-Encoding", "8bit")
-	buf.WriteString("\r\n")
-	buf.WriteString(normalizeNewlines(body))
 
+	if att == nil {
+		writeHeader(&buf, "Content-Type", `text/html; charset="utf-8"`)
+		writeHeader(&buf, "Content-Transfer-Encoding", "8bit")
+		buf.WriteString("\r\n")
+		buf.WriteString(normalizeNewlines(body))
+		return outgoing{to: recipient.Address, data: buf.Bytes()}, nil
+	}
+
+	mw := multipart.NewWriter(&buf)
+	writeHeader(&buf, "Content-Type", mime.FormatMediaType("multipart/mixed", map[string]string{"boundary": mw.Boundary()}))
+	buf.WriteString("\r\n")
+
+	htmlPart, err := mw.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {`text/html; charset="utf-8"`},
+		"Content-Transfer-Encoding": {"8bit"},
+	})
+	if err != nil {
+		return outgoing{}, fmt.Errorf("susun isi email: %w", err)
+	}
+	if _, err := htmlPart.Write([]byte(normalizeNewlines(body))); err != nil {
+		return outgoing{}, fmt.Errorf("susun isi email: %w", err)
+	}
+
+	filename := sanitizeHeader(att.Filename)
+	if filename == "" {
+		filename = "lampiran"
+	}
+	contentType := sanitizeHeader(att.ContentType)
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	filePart, err := mw.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {mime.FormatMediaType(contentType, map[string]string{"name": filename})},
+		"Content-Transfer-Encoding": {"base64"},
+		"Content-Disposition":       {mime.FormatMediaType("attachment", map[string]string{"filename": filename})},
+	})
+	if err != nil {
+		return outgoing{}, fmt.Errorf("susun lampiran email: %w", err)
+	}
+	if err := writeBase64Lines(filePart, att.Data); err != nil {
+		return outgoing{}, fmt.Errorf("susun lampiran email: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return outgoing{}, fmt.Errorf("susun email: %w", err)
+	}
 	return outgoing{to: recipient.Address, data: buf.Bytes()}, nil
+}
+
+// writeBase64Lines menulis data base64 dengan baris maksimal 76 karakter
+// (RFC 2045).
+func writeBase64Lines(w io.Writer, data []byte) error {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	for len(encoded) > 76 {
+		if _, err := io.WriteString(w, encoded[:76]+"\r\n"); err != nil {
+			return err
+		}
+		encoded = encoded[76:]
+	}
+	_, err := io.WriteString(w, encoded+"\r\n")
+	return err
 }
 
 // deliverWithRetry mencoba mengirim email satu kali, lalu mengulang sesuai

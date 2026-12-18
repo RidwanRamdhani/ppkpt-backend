@@ -21,6 +21,7 @@ import (
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/mailer"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/ratelimit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/storage"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/review"
 	"github.com/joho/godotenv"
 )
 
@@ -47,6 +48,9 @@ func run() int {
 		return 1
 	}
 
+	if !cfg.MFA.Enabled {
+		logger.Warn("2FA dinonaktifkan; pengaturan ini hanya untuk dev/test", "env", cfg.AppEnv)
+	}
 	logger.Info("memulai aplikasi", "env", cfg.AppEnv, "addr", cfg.HTTPAddr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -99,6 +103,14 @@ func run() int {
 	}
 
 	auditor := audit.NewService()
+
+	// Penjadwal tenggat harian (FR-32). Status tenggat tetap dihitung ulang saat
+	// data dibaca, jadi scheduler hanya menambah audit dan log.
+	scheduler := review.NewScheduler(pool, auditor, logger, review.SchedulerOptions{
+		WarnReviewDays: cfg.Deadline.WarnReviewDays,
+		WarnExamDays:   cfg.Deadline.WarnExamDays,
+	})
+	go scheduler.Run(ctx)
 
 	authSvc, err := auth.NewService(pool, auditor, logger, auth.OptionsFromConfig(cfg))
 	if err != nil {

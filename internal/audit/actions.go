@@ -13,6 +13,15 @@ const (
 	ActionUserCreated     = "USER_CREATED"
 	ActionUserDeactivated = "USER_DEACTIVATED"
 
+	// Two-factor authentication (FR-17 revisi).
+	ActionMFASuccess                  = "MFA_SUCCESS"
+	ActionMFAFailed                   = "MFA_FAILED"
+	ActionMFAEnrolled                 = "MFA_ENROLLED"
+	ActionMFADisabled                 = "MFA_DISABLED"
+	ActionMFARecoveryUsed             = "MFA_RECOVERY_USED"
+	ActionMFARecoveryCodesRegenerated = "MFA_RECOVERY_CODES_REGENERATED"
+	ActionMFAResetByAdmin             = "MFA_RESET_BY_ADMIN"
+
 	// Pelaporan dan cek status.
 	ActionReportSubmitted  = "REPORT_SUBMITTED"
 	ActionReportCompleted  = "REPORT_COMPLETED"
@@ -21,12 +30,18 @@ const (
 	ActionNotificationSent = "NOTIFICATION_SENT"
 
 	// Intake, verifikasi, dan pihak.
-	ActionCaseCreated          = "CASE_CREATED"
-	ActionCaseTaken            = "CASE_TAKEN"
-	ActionCaseViewed           = "CASE_VIEWED"
-	ActionVerificationRecorded = "VERIFICATION_RECORDED"
-	ActionPartyAdded           = "PARTY_ADDED"
-	ActionPartyUpdated         = "PARTY_UPDATED"
+	ActionCaseCreated                = "CASE_CREATED"
+	ActionCaseTaken                  = "CASE_TAKEN"
+	ActionCaseAssigned               = "CASE_ASSIGNED"
+	ActionCaseDeadlineSet            = "CASE_DEADLINE_SET"
+	ActionAssignmentLetterIssued     = "ASSIGNMENT_LETTER_ISSUED"
+	ActionAssignmentLetterDownloaded = "ASSIGNMENT_LETTER_DOWNLOADED"
+	ActionAssignmentLetterSigned     = "ASSIGNMENT_LETTER_SIGNED"
+	ActionMinutesGenerated           = "MINUTES_GENERATED"
+	ActionCaseViewed                 = "CASE_VIEWED"
+	ActionVerificationRecorded       = "VERIFICATION_RECORDED"
+	ActionPartyAdded                 = "PARTY_ADDED"
+	ActionPartyUpdated               = "PARTY_UPDATED"
 
 	// Penelaahan dan pemeriksaan.
 	ActionReviewRecorded      = "REVIEW_RECORDED"
@@ -43,6 +58,9 @@ const (
 	ActionReferralUpdated      = "REFERRAL_UPDATED"
 	ActionRecoveryRecorded     = "RECOVERY_RECORDED"
 
+	// Analisis per terlapor (Diagram, Fase 3 revisi).
+	ActionAnalysisSaved = "ANALYSIS_SAVED"
+
 	// Kesimpulan, keputusan, dan penutupan.
 	ActionConclusionSaved     = "CONCLUSION_SAVED"
 	ActionConclusionSubmitted = "CONCLUSION_SUBMITTED"
@@ -52,4 +70,8 @@ const (
 
 	// Keamanan dan akses.
 	ActionForbiddenAccess = "FORBIDDEN_ACCESS"
+
+	// Administrasi (Fase 1 revisi: #8, #9, #16).
+	ActionAuditViewed           = "AUDIT_VIEWED"
+	ActionDeadlineConfigChanged = "DEADLINE_CONFIG_CHANGED"
 )

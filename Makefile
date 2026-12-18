@@ -1,6 +1,12 @@
 -include .env
 export
 
+# Perintah Go dapat dioverride: make test GO="C:/Go/bin/go.exe"
+GO ?= go
+
+# Jumlah kasus dummy untuk make seed-cases.
+N ?= 10000
+
 # GNU Make di Windows tidak selalu menemukan sh.exe meski Git/MSYS terpasang,
 # sehingga resep POSIX bisa gagal tanpa pesan. Pilih sh yang tersedia.
 ifeq ($(OS),Windows_NT)
@@ -11,7 +17,7 @@ ifeq ($(OS),Windows_NT)
   endif
 endif
 
-.PHONY: up migrate-up migrate-down run provision seed seed-demo test test-integration test-e2e postman-env postman-run lint vuln
+.PHONY: up migrate-up migrate-down run provision seed seed-demo seed-cases test test-integration test-e2e postman-env postman-run lint vuln security
 
 up:
 	docker compose -f deploy/docker-compose.yml --env-file .env up -d db silo mailpit
@@ -38,12 +44,19 @@ seed:
 seed-demo:
 	$(GO) run ./cmd/seed -demo
 
+# Isi kasus dummy dashboard (default 10.000). Contoh: make seed-cases N=1000
+# Hapus dulu data dummy lama: make seed-cases ARGS=-reset-cases
+seed-cases:
+	$(GO) run ./cmd/seed -cases $(N) $(ARGS)
+
 test:
 	$(GO) test ./... -race -cover -count=1
 
 # Memerlukan database yang sudah dimigrasi dan .env berisi DATABASE_URL.
+# -p 1 menjalankan paket satu per satu: tes integrasi berbagi satu database,
+# sehingga paket paralel dapat saling mengganggu hitungan global.
 test-integration:
-	TEST_DATABASE_URL="$(DATABASE_URL)" $(GO) test ./internal/audit ./internal/auth -count=1
+	TEST_DATABASE_URL="$(DATABASE_URL)" $(GO) test -p 1 ./cmd/api ./internal/analysis ./internal/audit ./internal/auth ./internal/cases ./internal/dashboard ./internal/deadline ./internal/decision ./internal/master ./internal/referral ./internal/report ./internal/review ./internal/scenario ./internal/workflow -count=1
 
 # Uji end-to-end modul autentikasi terhadap API sungguhan (curl). Butuh database
 # yang sudah dimigrasi; API dijalankan otomatis bila belum berjalan.
@@ -63,3 +76,6 @@ lint:
 
 vuln:
 	govulncheck ./...
+
+# Gerbang keamanan Phase 12 (NFR-11): lint termasuk gosec + pemindaian CVE.
+security: lint vuln

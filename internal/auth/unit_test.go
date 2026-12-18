@@ -29,6 +29,8 @@ func TestValidatePassword(t *testing.T) {
 		ok   bool
 	}{
 		{"valid", "Sandi-Uji-12345", nil, true},
+		{"tepat 8 karakter", "Sandi123", nil, true},
+		{"kurang dari 8", "Sandi12", nil, false},
 		{"terlalu pendek", "Ab1", nil, false},
 		{"tanpa angka", "HurufSajaPanjang", nil, false},
 		{"tanpa huruf", "1234567890123", nil, false},
@@ -156,19 +158,19 @@ func TestOptionsDefaults(t *testing.T) {
 
 // Matriks hak akses harus sama dengan Lampiran 9.2 SDD.
 func TestPermissionMatrix(t *testing.T) {
-	satgasOnly := []Permission{PermManualReportCreate, PermCaseTake, PermCaseVerify, PermCaseReview, PermCaseExamine,
+	satgasOnly := []Permission{PermManualReportCreate, PermCaseVerify, PermPartyWrite, PermCaseReview, PermCaseExamine,
 		PermCaseCondition, PermCaseReferral, PermCaseRecovery, PermConclusionWrite, PermConclusionSubmit,
 		PermDeliveryRecord, PermCaseClose}
 	pejabatOnly := []Permission{PermDecisionView, PermDecisionRecord, PermDecisionHistory}
 	both := []Permission{PermCaseList, PermCaseView, PermEvidenceDownload, PermDashboardView}
 
 	for _, p := range satgasOnly {
-		if !Allowed(RoleSatgas, p) || Allowed(RolePejabat, p) {
+		if !Allowed(RoleSatgas, p) || Allowed(RolePejabat, p) || Allowed(RoleAdmin, p) {
 			t.Errorf("%s harus khusus Satgas", p)
 		}
 	}
 	for _, p := range pejabatOnly {
-		if Allowed(RoleSatgas, p) || !Allowed(RolePejabat, p) {
+		if Allowed(RoleSatgas, p) || !Allowed(RolePejabat, p) || Allowed(RoleAdmin, p) {
 			t.Errorf("%s harus khusus Pejabat", p)
 		}
 	}
@@ -176,6 +178,21 @@ func TestPermissionMatrix(t *testing.T) {
 		if !Allowed(RoleSatgas, p) || !Allowed(RolePejabat, p) {
 			t.Errorf("%s harus untuk Satgas dan Pejabat", p)
 		}
+	}
+	adminOnly := []Permission{PermCaseAssign, PermAuditView, PermUserList}
+	for _, p := range adminOnly {
+		if !Allowed(RoleAdmin, p) || Allowed(RoleSatgas, p) || Allowed(RolePejabat, p) {
+			t.Errorf("%s harus khusus Admin", p)
+		}
+	}
+	for _, p := range []Permission{PermCaseList, PermMasterView} {
+		if !Allowed(RoleAdmin, p) {
+			t.Errorf("%s harus diizinkan untuk Admin", p)
+		}
+	}
+	if !Allowed(RoleSatgas, PermAssignmentLetterView) || !Allowed(RoleAdmin, PermAssignmentLetterView) ||
+		Allowed(RolePejabat, PermAssignmentLetterView) {
+		t.Errorf("%s harus untuk Satgas dan Admin saja", PermAssignmentLetterView)
 	}
 	if Allowed(RoleSatgas, Permission("tidak.ada")) || Allowed("PELAPOR", PermCaseList) || Allowed("", PermCaseList) {
 		t.Error("default deny dilanggar")
@@ -202,7 +219,7 @@ func TestRequireSession_TanpaDanDenganCookieCacat(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "cacat"})
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "cacat"}) //nolint:gosec // cookie uji sengaja cacat
 	rec = serve(h, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("cookie cacat: status %d, mau 401", rec.Code)

@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS assignment_letters;
+ALTER TABLE users DROP COLUMN IF EXISTS nip;

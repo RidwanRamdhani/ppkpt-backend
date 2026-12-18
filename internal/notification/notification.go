@@ -106,3 +106,49 @@ func render(tmpl *template.Template, data any) (string, error) {
 	}
 	return buf.String(), nil
 }
+
+// AttachmentSender adalah Sender yang juga mampu mengirim lampiran.
+// *mailer.Mailer memenuhinya.
+type AttachmentSender interface {
+	SendWithAttachment(to, subject, body, filename, contentType string, data []byte)
+}
+
+// SendAssignmentLetter mengirim Surat Tugas (PDF) kepada petugas Satgas yang
+// ditugaskan. Email hanya memuat nomor kasus dan nomor surat; detail kasus
+// tetap dibuka melalui aplikasi. Bila pengirim tidak mendukung lampiran,
+// email tetap dikirim tanpa lampiran dan surat dapat diunduh di aplikasi.
+func (s *Service) SendAssignmentLetter(to, name, caseNumber, letterNumber, filename string, pdf []byte) {
+	if strings.TrimSpace(to) == "" {
+		return
+	}
+
+	data := assignmentLetterData{Name: name, CaseNumber: caseNumber, LetterNumber: letterNumber}
+	body, err := render(assignmentLetterTemplate, data)
+	if err != nil {
+		s.logger.Error("gagal merender email surat tugas", "err", err)
+		return
+	}
+	subject := "Surat Tugas Satgas PPKPT - " + caseNumber
+	if sender, ok := s.sender.(AttachmentSender); ok && len(pdf) > 0 {
+		sender.SendWithAttachment(to, subject, body, filename, "application/pdf", pdf)
+		return
+	}
+	s.sender.Send(to, subject, body)
+}
+
+type assignmentLetterData struct {
+	Name         string
+	CaseNumber   string
+	LetterNumber string
+}
+
+var assignmentLetterTemplate = template.Must(template.New("assignment-letter").Parse(`<!doctype html>
+<html lang="id">
+<body>
+<p>Yth. {{.Name}},</p>
+<p>Anda ditugaskan sebagai anggota Tim Satgas PPKPT untuk menangani kasus dengan nomor laporan <strong>{{.CaseNumber}}</strong>.</p>
+<p>Surat Tugas nomor <strong>{{.LetterNumber}}</strong> terlampir pada email ini dan juga dapat diunduh dari halaman detail kasus di aplikasi PPKPT.</p>
+<p>Mohon jaga kerahasiaan surat dan seluruh informasi kasus. Jangan meneruskan email ini kepada pihak lain.</p>
+<p>Salam,<br>Admin PPKPT</p>
+</body>
+</html>`))

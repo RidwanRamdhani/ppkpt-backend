@@ -84,6 +84,26 @@ func TestRouter_RouteAutentikasiTerdaftar(t *testing.T) {
 	}
 }
 
+func TestRouter_Route2FATerdaftar(t *testing.T) {
+	h := newTestRouter(t, true, nil)
+	for _, path := range []string{
+		"/api/auth/2fa/setup",
+		"/api/auth/2fa/enable",
+		"/api/auth/2fa/verify",
+		"/api/auth/2fa/disable",
+		"/api/auth/2fa/recovery",
+	} {
+		rec := send(h, http.MethodPost, path, `{}`, testOrigin)
+		if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+			t.Errorf("route POST %s tidak terdaftar (status %d)", path, rec.Code)
+			continue
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s tanpa sesi/challenge: %d, mau 401", path, rec.Code)
+		}
+	}
+}
+
 func TestRouter_CSRFMenolakOriginAsing(t *testing.T) {
 	h := newTestRouter(t, true, nil)
 	rec := send(h, http.MethodPost, "/api/auth/login", `{"identifier":"a","password":"b"}`, "https://jahat.example")
@@ -120,5 +140,142 @@ func TestRouter_TanpaLayananAuthRouteTidakAda(t *testing.T) {
 	h := newTestRouter(t, false, nil)
 	if rec := send(h, http.MethodPost, "/api/auth/login", `{}`, testOrigin); rec.Code != http.StatusNotFound {
 		t.Fatalf("tanpa Auth: %d, mau 404", rec.Code)
+	}
+}
+
+// TestReportRouteTerdaftar memastikan POST /api/reports benar-benar terpasang
+// di router. Body kosong harus berhenti di validasi form (422), bukan 404/405.
+func TestReportRouteTerdaftar(t *testing.T) {
+	router := NewRouter(Dependencies{
+		Config: config.Config{AppOrigin: "http://localhost:3000"},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/reports", strings.NewReader(""))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=batas")
+	rec := httptest.NewRecorder()
+
+	router.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+		t.Fatalf("route POST /api/reports tidak terdaftar (status %d)", rec.Code)
+	}
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d (%s), ingin 422", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStatusRouteTerdaftar(t *testing.T) {
+	router := NewRouter(Dependencies{
+		Config: config.Config{AppOrigin: "http://localhost:3000"},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/status", strings.NewReader(""))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+		t.Fatalf("route POST /api/status tidak terdaftar (status %d)", rec.Code)
+	}
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d (%s), ingin 422", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCompleteRouteTerdaftar(t *testing.T) {
+	router := NewRouter(Dependencies{
+		Config: config.Config{AppOrigin: "http://localhost:3000"},
+	})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/reports/20481735/complete", strings.NewReader(""))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=batas")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+		t.Fatalf("route PUT /api/reports/{ticket}/complete tidak terdaftar (status %d)", rec.Code)
+	}
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d (%s), ingin 422", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCaseRoutesTerdaftarDanTerlindungi memastikan route kasus terpasang dan
+// berhenti di middleware sesi (401), bukan 404/405.
+func TestCaseRoutesTerdaftarDanTerlindungi(t *testing.T) {
+	h := newTestRouter(t, true, nil)
+
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/cases"},
+		{http.MethodPost, "/api/cases"},
+		{http.MethodGet, "/api/cases/1"},
+		{http.MethodGet, "/api/cases/1/history"},
+		{http.MethodPost, "/api/cases/1/assign"},
+		{http.MethodPost, "/api/cases/1/assignment-letter/preview"},
+		{http.MethodGet, "/api/cases/1/assignment-letter"},
+		{http.MethodGet, "/api/cases/1/assignment-letter/pdf"},
+		{http.MethodGet, "/api/admin/assignment-letter-defaults"},
+		{http.MethodPost, "/api/cases/1/assignment-letter/signed"},
+		{http.MethodGet, "/api/admin/assignment-letters/pending"},
+		{http.MethodGet, "/api/cases/1/minutes/draft"},
+		{http.MethodPost, "/api/cases/1/minutes/preview"},
+		{http.MethodPost, "/api/cases/1/minutes"},
+		{http.MethodPost, "/api/cases/1/verification"},
+		{http.MethodPost, "/api/cases/1/parties"},
+		{http.MethodPut, "/api/cases/1/parties/2"},
+		{http.MethodPost, "/api/cases/1/review"},
+		{http.MethodPost, "/api/cases/1/review/continue"},
+		{http.MethodPost, "/api/cases/1/review/close"},
+		{http.MethodPost, "/api/cases/1/sessions"},
+		{http.MethodPost, "/api/cases/1/evidences"},
+		{http.MethodPut, "/api/cases/1/condition"},
+		{http.MethodPost, "/api/cases/1/referrals"},
+		{http.MethodPut, "/api/cases/1/referrals/2"},
+		{http.MethodGet, "/api/cases/1/analyses"},
+		{http.MethodPut, "/api/cases/1/analyses"},
+		{http.MethodPost, "/api/cases/1/conclusion"},
+		{http.MethodPost, "/api/cases/1/conclusion/submit"},
+		{http.MethodGet, "/api/cases/1/decision-view"},
+		{http.MethodPost, "/api/cases/1/decision"},
+		{http.MethodPost, "/api/cases/1/delivery"},
+		{http.MethodPost, "/api/cases/1/close"},
+		{http.MethodGet, "/api/evidences/1/download"},
+		{http.MethodGet, "/api/dashboard/summary"},
+		{http.MethodGet, "/api/dashboard/distribution"},
+		{http.MethodGet, "/api/dashboard/workload"},
+	}
+	for _, route := range routes {
+		rec := send(h, route.method, route.path, "", "")
+		if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+			t.Errorf("route %s %s tidak terdaftar (status %d)", route.method, route.path, rec.Code)
+			continue
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s tanpa sesi: %d, mau 401", route.method, route.path, rec.Code)
+		}
+	}
+}
+
+func TestRouter_RouteRecoveryDinonaktifkan(t *testing.T) {
+	h := newTestRouter(t, true, nil)
+	if rec := send(h, http.MethodPost, "/api/cases/1/recovery", `{}`, testOrigin); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /api/cases/1/recovery = %d, ingin 404 (route dinonaktifkan #19)", rec.Code)
+	}
+}
+
+func TestSubmitBodyLimit(t *testing.T) {
+	cfg := config.Config{MaxUploadBytes: 10 << 20, MaxFilesPerRequest: 10}
+	want := int64(10<<20)*10 + (1 << 20)
+	if got := submitBodyLimit(cfg); got != want {
+		t.Fatalf("submitBodyLimit = %d, ingin %d", got, want)
+	}
+
+	// Nilai nol harus jatuh ke default yang aman, bukan 1 MB.
+	got := submitBodyLimit(config.Config{})
+	if got <= 10<<20 {
+		t.Fatalf("submitBodyLimit default = %d, terlalu kecil", got)
 	}
 }

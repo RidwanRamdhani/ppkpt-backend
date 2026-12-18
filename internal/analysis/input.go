@@ -1,0 +1,189 @@
+package analysis
+
+import (
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
+)
+
+const (
+	OutcomeTerbukti      = "TERBUKTI"
+	OutcomeTidakTerbukti = "TIDAK_TERBUKTI"
+
+	TrackPPKPT    = "PPKPT"
+	TrackKodeEtik = "KODE_ETIK"
+
+	maxDeliberationRunes = 5_000
+	maxEvidenceNoteRunes = 5_000
+)
+
+var (
+	validOutcomes = map[string]struct{}{
+		OutcomeTerbukti:      {},
+		OutcomeTidakTerbukti: {},
+	}
+	validTracks = map[string]struct{}{
+		TrackPPKPT:    {},
+		TrackKodeEtik: {},
+	}
+)
+
+// FactorRequest adalah satu faktor meringankan/memberatkan beserta bukti.
+type FactorRequest struct {
+	FactorID     string `json:"factor_id"`
+	EvidenceNote string `json:"evidence_note"`
+}
+
+// AnalysisRequest adalah body PUT /api/cases/{id}/analyses.
+type AnalysisRequest struct {
+	PartyID           int64           `json:"party_id"`
+	Outcome           string          `json:"outcome"`
+	Track             string          `json:"track"`
+	ViolationID       string          `json:"violation_id"`
+	EthicsViolationID string          `json:"ethics_violation_id"`
+	SanctionID        string          `json:"sanction_id"`
+	SanctionIDs       []string        `json:"sanction_ids"`
+	DeliberationNote  string          `json:"deliberation_note"`
+	MasterVersionID   string          `json:"master_version_id"`
+	Factors           []FactorRequest `json:"factors"`
+	FollowupIDs       []string        `json:"followup_ids"`
+}
+
+// AnalysisInput adalah analisis yang sudah divalidasi secara struktural.
+type AnalysisInput struct {
+	PartyID           int64
+	Outcome           string
+	Track             string
+	ViolationID       string
+	EthicsViolationID string
+	SanctionIDs       []string
+	DeliberationNote  string
+	MasterVersionID   string
+	Factors           []FactorRequest
+	FollowupIDs       []string
+}
+
+// Validate menormalkan dan memeriksa aturan struktural analisis. Validasi
+// keberadaan master dan kepemilikan pihak dilakukan di service (DB).
+func (r AnalysisRequest) Validate() (AnalysisInput, *httpx.AppError) {
+	fields := make(map[string]string)
+
+	if r.PartyID <= 0 {
+		fields["party_id"] = "Pihak yang dianalisis wajib dipilih."
+	}
+
+	outcome := trimText(r.Outcome)
+	if _, ok := validOutcomes[outcome]; !ok {
+		fields["outcome"] = "Nilai harus TERBUKTI atau TIDAK_TERBUKTI."
+	}
+
+	track := trimText(r.Track)
+	if _, ok := validTracks[track]; !ok {
+		fields["track"] = "Nilai harus PPKPT atau KODE_ETIK."
+	}
+
+	violationID := trimText(r.ViolationID)
+	ethicsID := trimText(r.EthicsViolationID)
+	switch track {
+	case TrackPPKPT:
+		if violationID == "" {
+			fields["violation_id"] = "Unsur pelanggaran PPKPT wajib dipilih."
+		}
+		if ethicsID != "" {
+			fields["ethics_violation_id"] = "Jalur PPKPT tidak boleh memakai unsur Kode Etik."
+		}
+	case TrackKodeEtik:
+		if ethicsID == "" {
+			fields["ethics_violation_id"] = "Unsur pelanggaran Kode Etik wajib dipilih."
+		}
+		if violationID != "" {
+			fields["violation_id"] = "Jalur Kode Etik tidak boleh memakai unsur PPKPT."
+		}
+	}
+
+	sanctionIDs := make([]string, 0, len(r.SanctionIDs)+1)
+	seenSanctions := make(map[string]struct{}, len(r.SanctionIDs)+1)
+	if single := trimText(r.SanctionID); single != "" {
+		seenSanctions[single] = struct{}{}
+		sanctionIDs = append(sanctionIDs, single)
+	}
+	for i, raw := range r.SanctionIDs {
+		id := trimText(raw)
+		if id == "" {
+			fields[fmt.Sprintf("sanction_ids[%d]", i)] = "Kode sanksi wajib diisi."
+			continue
+		}
+		if _, duplicate := seenSanctions[id]; duplicate {
+			fields["sanction_ids"] = "Sanksi tidak boleh duplikat."
+			continue
+		}
+		seenSanctions[id] = struct{}{}
+		sanctionIDs = append(sanctionIDs, id)
+	}
+
+	deliberation := trimText(r.DeliberationNote)
+	maxRunesField(fields, "deliberation_note", deliberation, maxDeliberationRunes)
+
+	factors := make([]FactorRequest, 0, len(r.Factors))
+	seenFactors := make(map[string]struct{}, len(r.Factors))
+	for i, factor := range r.Factors {
+		factorID := trimText(factor.FactorID)
+		evidence := trimText(factor.EvidenceNote)
+		prefix := fmt.Sprintf("factors[%d].", i)
+		if factorID == "" {
+			fields[prefix+"factor_id"] = "Faktor wajib dipilih."
+			continue
+		}
+		if _, duplicate := seenFactors[factorID]; duplicate {
+			fields[prefix+"factor_id"] = "Faktor tidak boleh duplikat."
+			continue
+		}
+		seenFactors[factorID] = struct{}{}
+		maxRunesField(fields, prefix+"evidence_note", evidence, maxEvidenceNoteRunes)
+		factors = append(factors, FactorRequest{FactorID: factorID, EvidenceNote: evidence})
+	}
+
+	followups := make([]string, 0, len(r.FollowupIDs))
+	seenFollowups := make(map[string]struct{}, len(r.FollowupIDs))
+	for i, raw := range r.FollowupIDs {
+		id := trimText(raw)
+		if id == "" {
+			fields[fmt.Sprintf("followup_ids[%d]", i)] = "Kode tindak lanjut wajib diisi."
+			continue
+		}
+		if _, duplicate := seenFollowups[id]; duplicate {
+			fields["followup_ids"] = "Tindak lanjut tidak boleh duplikat."
+			continue
+		}
+		seenFollowups[id] = struct{}{}
+		followups = append(followups, id)
+	}
+	if len(r.FollowupIDs) == 0 {
+		fields["followup_ids"] = "Pilih minimal satu rekomendasi Satgas."
+	}
+
+	if len(fields) > 0 {
+		appErr := httpx.ErrValidation("Data analisis belum lengkap atau tidak valid.")
+		appErr.Fields = fields
+		return AnalysisInput{}, appErr
+	}
+	return AnalysisInput{
+		PartyID:           r.PartyID,
+		Outcome:           outcome,
+		Track:             track,
+		ViolationID:       violationID,
+		EthicsViolationID: ethicsID,
+		SanctionIDs:       sanctionIDs,
+		DeliberationNote:  deliberation,
+		MasterVersionID:   trimText(r.MasterVersionID),
+		Factors:           factors,
+		FollowupIDs:       followups,
+	}, nil
+}
+
+func maxRunesField(fields map[string]string, field, value string, limit int) {
+	if utf8.RuneCountInString(value) > limit {
+		fields[field] = fmt.Sprintf("Maksimal %d karakter.", limit)
+	}
+}
