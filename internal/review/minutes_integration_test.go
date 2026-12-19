@@ -3,9 +3,12 @@ package review_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 )
 
 func TestIntegrasiBeritaAcaraPengaduan(t *testing.T) {
@@ -66,14 +69,55 @@ func TestIntegrasiBeritaAcaraPengaduan(t *testing.T) {
 		appErrStatus(t, err, http.StatusForbidden)
 	}
 
+	// Seluruh isian wajib; draf yang belum dilengkapi ditolak dengan pesan
+	// per isian.
+	if _, _, err := e.svc.PreviewMinutes(ctx, pj, reportID, draft); err == nil {
+		t.Fatal("draf belum lengkap seharusnya ditolak")
+	} else {
+		appErrStatus(t, err, http.StatusUnprocessableEntity)
+		var appErr *httpx.AppError
+		if !errors.As(err, &appErr) {
+			t.Fatalf("galat bukan AppError: %v", err)
+		}
+		for _, field := range []string{"number", "reporter.phone", "victims.0.phone", "attachments", "efforts", "expectation", "acknowledged_by"} {
+			if appErr.Fields[field] == "" {
+				t.Errorf("galat isian %s tidak dilaporkan: %+v", field, appErr.Fields)
+			}
+		}
+	}
+
 	draft.Number = "001/BAP/" + e.prefix
+	draft.Reporter.IDNumber = "1301000001"
+	draft.Reporter.Unit = "S1 Informatika / Fakultas Informatika"
+	draft.Reporter.Phone = "0812-pelapor"
 	draft.Reporter.Birth = "Bandung, 1 Januari 2004"
 	draft.IncidentTime = "19.00 WIB"
 	draft.Accused[0].Phone = "0812-terlapor"
+	draft.Victims[0].IDNumber = "1301000002"
+	draft.Victims[0].Unit = "S1 Informatika / Fakultas Informatika"
+	draft.Victims[0].Phone = "0812-korban"
+	draft.Victims[0].Birth = "Bogor, 2 Februari 2004"
 	draft.Victims[0].Relation = "Rekan kerja terlapor"
+	draft.Efforts = "Melapor ke pembimbing akademik"
+	draft.Expectation = "Penanganan sesuai prosedur"
+	draft.Attachments = "Tidak ada lampiran"
+	draft.AcknowledgedBy = "Ketua Satgas Uji"
 	pdf, filename, err := e.svc.PreviewMinutes(ctx, pj, reportID, draft)
 	if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF")) || !strings.HasPrefix(filename, "Berita-Acara-Pengaduan-") {
 		t.Fatalf("PreviewMinutes: %q %v", filename, err)
+	}
+
+	// Pihak yang dihubungi hanya wajib bila "sudah melapor ke pihak lain".
+	elsewhere := draft
+	elsewhere.ReportedElsewhere = true
+	elsewhere.ReportedTo = ""
+	if _, _, err := e.svc.PreviewMinutes(ctx, pj, reportID, elsewhere); err == nil {
+		t.Fatal("sudah melapor tanpa pihak yang dihubungi seharusnya ditolak")
+	} else {
+		var appErr *httpx.AppError
+		if !errors.As(err, &appErr) || appErr.Fields["reported_to"] == "" {
+			t.Errorf("galat reported_to tidak dilaporkan: %v", err)
+		}
 	}
 
 	// Validasi: karakter kontrol pada isian pendek ditolak.
