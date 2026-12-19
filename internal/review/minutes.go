@@ -12,6 +12,7 @@ import (
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/evidence"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/letter"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
@@ -29,7 +30,7 @@ const (
 	maxMinutesShortRunes = 200
 	maxMinutesLongRunes  = 5000
 	maxMinutesPeople     = 10
-	maxMinutesChronology = 50
+	maxMinutesIncidents  = 50
 )
 
 // MinutesPerson adalah identitas satu pihak pada berita acara.
@@ -44,9 +45,15 @@ type MinutesPerson struct {
 	Birth    string `json:"birth"`
 }
 
-// MinutesChronology adalah satu baris rincian kejadian.
-type MinutesChronology struct {
+// MinutesIncident adalah satu kejadian pada berita acara dengan bentuk yang
+// sama seperti form pelaporan: tanggal mulai, tanggal akhir opsional (rentang),
+// waktu/jam opsional, lokasi, dan uraian. Baris Tanggal/Lokasi/Waktu Kejadian
+// dan tabel Rincian Kejadian pada PDF diturunkan dari daftar ini saat render.
+type MinutesIncident struct {
+	DateStart   string `json:"date_start"`
+	DateEnd     string `json:"date_end"`
 	Time        string `json:"time"`
+	Location    string `json:"location"`
 	Description string `json:"description"`
 }
 
@@ -61,11 +68,8 @@ type MinutesInput struct {
 	Accused  []MinutesPerson `json:"accused"`
 	Victims  []MinutesPerson `json:"victims"`
 
-	IncidentDate     string              `json:"incident_date"`
-	IncidentLocation string              `json:"incident_location"`
-	IncidentTime     string              `json:"incident_time"`
-	ViolenceTypes    string              `json:"violence_types"`
-	Chronology       []MinutesChronology `json:"chronology"`
+	Incidents     []MinutesIncident `json:"incidents"`
+	ViolenceTypes string            `json:"violence_types"`
 
 	EvidenceTypes string `json:"evidence_types"`
 	EvidenceNote  string `json:"evidence_note"`
@@ -139,8 +143,10 @@ func (s *Service) loadSavedMinutes(ctx context.Context, reportID int64) (Minutes
 	if saved.Victims == nil {
 		saved.Victims = []MinutesPerson{}
 	}
-	if saved.Chronology == nil {
-		saved.Chronology = []MinutesChronology{}
+	if saved.Incidents == nil {
+		// Isian tersimpan dari format lama (sebelum kejadian terstruktur);
+		// abaikan agar draf disusun ulang dari data kasus.
+		return MinutesInput{}, false, nil
 	}
 	saved.SavedAt = &savedAt
 	return saved, true, nil
@@ -330,23 +336,60 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 		person(fmt.Sprintf("victims.%d", i), &in.Victims[i], true)
 	}
 
-	// Tanggal, lokasi, dan waktu boleh beberapa baris (satu per kejadian).
-	long("incident_date", &in.IncidentDate)
-	long("incident_location", &in.IncidentLocation)
-	long("incident_time", &in.IncidentTime)
+	// Kejadian mengikuti aturan form pelaporan: minimal satu kejadian;
+	// tanggal mulai, lokasi, dan uraian wajib; tanggal akhir (untuk rentang)
+	// dan waktu/jam opsional. Tanggal memakai WIB dan tidak boleh di masa depan.
 	short("violence_types", &in.ViolenceTypes)
-	if len(in.Chronology) == 0 {
-		fields["chronology"] = "Minimal satu baris kronologi."
-	} else if len(in.Chronology) > maxMinutesChronology {
-		fields["chronology"] = fmt.Sprintf("Maksimal %d baris kronologi.", maxMinutesChronology)
+	today := startOfDay(time.Now())
+	if len(in.Incidents) == 0 {
+		fields["incidents"] = "Minimal satu kejadian."
+	} else if len(in.Incidents) > maxMinutesIncidents {
+		fields["incidents"] = fmt.Sprintf("Maksimal %d kejadian.", maxMinutesIncidents)
 	}
-	rows := make([]MinutesChronology, 0, len(in.Chronology))
-	for i, row := range in.Chronology {
-		short(fmt.Sprintf("chronology.%d.time", i), &row.Time)
-		long(fmt.Sprintf("chronology.%d.description", i), &row.Description)
-		rows = append(rows, row)
+	incidents := make([]MinutesIncident, 0, len(in.Incidents))
+	for i, raw := range in.Incidents {
+		prefix := fmt.Sprintf("incidents.%d", i)
+		inc := MinutesIncident{
+			DateStart:   strings.TrimSpace(raw.DateStart),
+			DateEnd:     strings.TrimSpace(raw.DateEnd),
+			Time:        strings.TrimSpace(raw.Time),
+			Location:    strings.TrimSpace(raw.Location),
+			Description: strings.TrimSpace(strings.ReplaceAll(raw.Description, "\r\n", "\n")),
+		}
+		start, startErr := time.ParseInLocation(dateLayout, inc.DateStart, deadline.Jakarta)
+		switch {
+		case startErr != nil:
+			fields[prefix+".date_start"] = "Tanggal kejadian tidak valid (YYYY-MM-DD)."
+		case start.After(today):
+			fields[prefix+".date_start"] = "Tanggal kejadian tidak boleh di masa depan."
+		}
+		if inc.DateEnd != "" {
+			end, endErr := time.ParseInLocation(dateLayout, inc.DateEnd, deadline.Jakarta)
+			switch {
+			case endErr != nil:
+				fields[prefix+".date_end"] = "Tanggal akhir tidak valid (YYYY-MM-DD)."
+			case startErr == nil && end.Before(start):
+				fields[prefix+".date_end"] = "Tanggal akhir tidak boleh sebelum tanggal mulai."
+			case end.After(today):
+				fields[prefix+".date_end"] = "Tanggal akhir tidak boleh di masa depan."
+			}
+		}
+		if inc.Time != "" {
+			check(prefix+".time", inc.Time, maxMinutesShortRunes, false)
+		}
+		if inc.Location == "" {
+			fields[prefix+".location"] = required
+		} else {
+			check(prefix+".location", inc.Location, maxMinutesShortRunes, false)
+		}
+		if inc.Description == "" {
+			fields[prefix+".description"] = required
+		} else {
+			check(prefix+".description", inc.Description, maxMinutesLongRunes, true)
+		}
+		incidents = append(incidents, inc)
 	}
-	in.Chronology = rows
+	in.Incidents = incidents
 
 	long("evidence_types", &in.EvidenceTypes)
 	long("evidence_note", &in.EvidenceNote)
@@ -398,9 +441,31 @@ func (in MinutesInput) toBAP(caseNumber string) letter.BAPData {
 		}
 		return out
 	}
-	chronology := make([]letter.BAPChronology, len(in.Chronology))
-	for i, row := range in.Chronology {
-		chronology[i] = letter.BAPChronology{Time: row.Time, Description: row.Description}
+	// Baris Tanggal/Lokasi/Waktu Kejadian dan tabel Rincian Kejadian pada PDF
+	// diturunkan dari daftar kejadian (sumber tunggal, sama seperti form
+	// pelaporan).
+	dates := make([]string, len(in.Incidents))
+	locations := make([]string, len(in.Incidents))
+	times := make([]string, len(in.Incidents))
+	chronology := make([]letter.BAPChronology, len(in.Incidents))
+	anyTime := false
+	for i, inc := range in.Incidents {
+		when := incidentDateLabel(inc.DateStart, inc.DateEnd)
+		dates[i] = when
+		locations[i] = inc.Location
+		times[i] = inc.Time
+		if inc.Time != "" {
+			anyTime = true
+		}
+		rowTime := when
+		if inc.Time != "" {
+			rowTime += ", " + inc.Time
+		}
+		chronology[i] = letter.BAPChronology{Time: rowTime, Description: inc.Description}
+	}
+	incidentTime := "-"
+	if anyTime {
+		incidentTime = numberedList(times)
 	}
 	return letter.BAPData{
 		CaseNumber:        caseNumber,
@@ -409,9 +474,9 @@ func (in MinutesInput) toBAP(caseNumber string) letter.BAPData {
 		Reporter:          person(in.Reporter),
 		Accused:           people(in.Accused),
 		Victims:           people(in.Victims),
-		IncidentDate:      in.IncidentDate,
-		IncidentLocation:  in.IncidentLocation,
-		IncidentTime:      in.IncidentTime,
+		IncidentDate:      numberedList(dates),
+		IncidentLocation:  numberedList(locations),
+		IncidentTime:      incidentTime,
 		ViolenceTypes:     in.ViolenceTypes,
 		Chronology:        chronology,
 		EvidenceTypes:     in.EvidenceTypes,
@@ -467,6 +532,24 @@ func unitOf(program, faculty *string) string {
 
 func formatDay(t time.Time) string {
 	return letter.FormatDate(t)
+}
+
+// incidentDateLabel memformat tanggal kejadian seperti pada template, mis.
+// "2 Desember 2026" atau rentang "2 – 5 Desember 2026".
+func incidentDateLabel(startRaw, endRaw string) string {
+	start, err := time.ParseInLocation(dateLayout, startRaw, deadline.Jakarta)
+	if err != nil {
+		return startRaw
+	}
+	label := formatDay(start)
+	if endRaw == "" {
+		return label
+	}
+	end, err := time.ParseInLocation(dateLayout, endRaw, deadline.Jakarta)
+	if err != nil || end.Equal(start) {
+		return label
+	}
+	return label + " – " + formatDay(end)
 }
 
 func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID int64) (MinutesInput, error) {
@@ -562,9 +645,9 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 		draft.Victims = []MinutesPerson{}
 	}
 
-	// Kejadian: setiap kejadian menjadi satu baris rincian. Bila lebih dari
-	// satu, tanggal dan lokasi kejadian mencantumkan semuanya dengan nomor yang
-	// sama seperti tabel rincian.
+	// Kejadian: diteruskan terstruktur agar form sama dengan form pelaporan;
+	// ringkasan tanggal/lokasi/waktu dan tabel rincian PDF diturunkan darinya
+	// saat render.
 	rows, err = s.pool.Query(ctx, `
 		SELECT date_start, date_end, location, description, COALESCE(time_info, '')
 		FROM incidents WHERE report_id = $1
@@ -572,9 +655,7 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 	if err != nil {
 		return MinutesInput{}, fmt.Errorf("review: baca kejadian untuk berita acara: %w", err)
 	}
-	draft.Chronology = []MinutesChronology{}
-	var dates, locations, times []string
-	anyTime := false
+	draft.Incidents = []MinutesIncident{}
 	for rows.Next() {
 		var (
 			start       time.Time
@@ -587,30 +668,20 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 			rows.Close()
 			return MinutesInput{}, fmt.Errorf("review: baca kejadian untuk berita acara: %w", err)
 		}
-		when := formatDay(start)
+		inc := MinutesIncident{
+			DateStart:   start.Format(dateLayout),
+			Time:        strings.TrimSpace(timeInfo),
+			Location:    strings.TrimSpace(location),
+			Description: strings.TrimSpace(description),
+		}
 		if end != nil && !end.Equal(start) {
-			when += " – " + formatDay(*end)
+			inc.DateEnd = end.Format(dateLayout)
 		}
-		timeInfo = strings.TrimSpace(timeInfo)
-		anyTime = anyTime || timeInfo != ""
-		dates = append(dates, when)
-		locations = append(locations, strings.TrimSpace(location))
-		times = append(times, timeInfo)
-		// Kolom Waktu tabel memuat tanggal dan jam (bila diisi pelapor).
-		rowTime := when
-		if timeInfo != "" {
-			rowTime += ", " + timeInfo
-		}
-		draft.Chronology = append(draft.Chronology, MinutesChronology{Time: rowTime, Description: strings.TrimSpace(description)})
+		draft.Incidents = append(draft.Incidents, inc)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return MinutesInput{}, fmt.Errorf("review: iterasi kejadian berita acara: %w", err)
-	}
-	draft.IncidentDate = numberedList(dates)
-	draft.IncidentLocation = numberedList(locations)
-	if anyTime {
-		draft.IncidentTime = numberedList(times)
 	}
 
 	// Jenis kekerasan dari master pelanggaran.
@@ -640,7 +711,7 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 	}
 	draft.EvidenceNote = strings.Join(notes, "\n")
 
-	// Pembuat laporan = PJ; "Mengetahui" = Ketua Satgas pada surat tugas
+	// Penyusun berita acara = PJ; "Mengetahui" = Ketua Satgas pada surat tugas
 	// terakhir kasus ini (bila ada).
 	if err := s.pool.QueryRow(ctx, `SELECT name FROM users WHERE id = $1`, actor.UserID).Scan(&draft.Author); err != nil {
 		return MinutesInput{}, fmt.Errorf("review: baca pembuat berita acara: %w", err)
@@ -654,11 +725,10 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 	}
 	draft.AcknowledgedBy = str(chair)
 
+	// Perihal ringkas dan konsisten; rincian jenis kekerasan sudah tercantum
+	// pada Bagian 4 "Jenis Kekerasan yang Dilakukan".
 	caseNumber = strings.TrimSpace(caseNumber)
 	draft.Subject = "Pengaduan dugaan kekerasan (kasus " + caseNumber + ")"
-	if draft.ViolenceTypes != "" {
-		draft.Subject = "Pengaduan dugaan " + strings.ToLower(draft.ViolenceTypes) + " (kasus " + caseNumber + ")"
-	}
 	return draft, nil
 }
 
