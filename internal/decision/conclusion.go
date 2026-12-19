@@ -8,6 +8,7 @@ import (
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/master"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
@@ -146,10 +147,18 @@ func (s *Service) SaveConclusion(
 		if err := ensureConclusionPrerequisites(ctx, tx, reportID); err != nil {
 			return err
 		}
-		if err := validateFollowupOutcomes(ctx, tx, input.Result, input.Recommendations); err != nil {
+		// R26: hasil kesimpulan diturunkan dari agregat analisis per terlapor;
+		// nilai result dari klien diabaikan. Aturan yang bergantung pada hasil
+		// (kewajiban rekomendasi TERBUKTI, kecocokan outcome followup) baru
+		// diperiksa setelah hasil turunan diketahui.
+		result, err := deriveConclusionResult(ctx, tx, reportID)
+		if err != nil {
 			return err
 		}
-		if err := ensureAllTerlaporAnalyzed(ctx, tx, reportID, input.Result); err != nil {
+		if appErr := validateConclusionForResult(result, input.Recommendations); appErr != nil {
+			return appErr
+		}
+		if err := validateFollowupOutcomes(ctx, tx, result, input.Recommendations); err != nil {
 			return err
 		}
 
@@ -163,7 +172,7 @@ func (s *Service) SaveConclusion(
 			    created_by = EXCLUDED.created_by
 			WHERE conclusions.submission_status = 'DRAF'
 			RETURNING id`,
-			reportID, input.Result, input.Summary, actor.UserID,
+			reportID, result, input.Summary, actor.UserID,
 		).Scan(&conclusionID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.ErrConflict("Kesimpulan yang sudah diajukan tidak dapat diubah.")
@@ -200,7 +209,7 @@ func (s *Service) SaveConclusion(
 			EntityID:  &reportID,
 			IP:        ip,
 			Detail: map[string]any{
-				"result":               input.Result,
+				"result":               result,
 				"recommendation_count": len(input.Recommendations),
 			},
 		}); err != nil {
@@ -243,7 +252,7 @@ func ensureConclusionPrerequisites(ctx context.Context, q db.DBTX, reportID int6
 }
 
 // validateFollowupOutcomes memverifikasi kode followup master ada dan cocok
-// dengan outcome kesimpulan (sumber kebenaran tetap DB).
+// dengan outcome hasil kesimpulan turunan (sumber kebenaran tetap DB).
 func validateFollowupOutcomes(ctx context.Context, q db.DBTX, result string, recs []RecommendationInput) error {
 	for i, rec := range recs {
 		if rec.FollowupID == "" {
@@ -271,20 +280,31 @@ func validateFollowupOutcomes(ctx context.Context, q db.DBTX, result string, rec
 			}
 			return appErr
 		}
+		// Revisi R24: kesimpulan tingkat kasus hanya memuat R05–R08
+		// (korban/saksi/kebijakan). R01–R04 dicatat pada analisis per terlapor.
+		if !master.IsCaseFollowup(rec.FollowupID) {
+			appErr := httpx.ErrValidation("Tindak lanjut tidak dapat dicatat pada kesimpulan tingkat kasus.")
+			appErr.Fields = map[string]string{
+				fmt.Sprintf("recommendations[%d].followup_id", i): "Tindak lanjut ini dicatat pada analisis per terlapor (R01-R04), bukan pada kesimpulan tingkat kasus.",
+			}
+			return appErr
+		}
 	}
 	return nil
 }
 
-// ensureAllTerlaporAnalyzed memastikan setiap pihak TERLAPOR memiliki analisis
-// lengkap dan hasil kesimpulan konsisten dengan agregat analisis (Diagram).
-func ensureAllTerlaporAnalyzed(ctx context.Context, q db.DBTX, reportID int64, result string) error {
+// deriveConclusionResult memastikan setiap pihak TERLAPOR memiliki analisis
+// lengkap lalu menurunkan hasil kesimpulan dari agregat analisis (Diagram,
+// R26): ada minimal satu terlapor TERBUKTI → TERBUKTI; selain itu (semua
+// TIDAK_TERBUKTI atau kasus tanpa terlapor) → TIDAK_TERBUKTI.
+func deriveConclusionResult(ctx context.Context, q db.DBTX, reportID int64) (string, error) {
 	rows, err := q.Query(ctx, `
 		SELECT id, COALESCE(name, '')
 		FROM parties
 		WHERE report_id = $1 AND party_type = 'TERLAPOR'
 		ORDER BY id`, reportID)
 	if err != nil {
-		return fmt.Errorf("decision: baca terlapor: %w", err)
+		return "", fmt.Errorf("decision: baca terlapor: %w", err)
 	}
 	type terlapor struct {
 		id   int64
@@ -295,13 +315,13 @@ func ensureAllTerlaporAnalyzed(ctx context.Context, q db.DBTX, reportID int64, r
 		var item terlapor
 		if err := rows.Scan(&item.id, &item.name); err != nil {
 			rows.Close()
-			return fmt.Errorf("decision: baca terlapor: %w", err)
+			return "", fmt.Errorf("decision: baca terlapor: %w", err)
 		}
 		terlaporList = append(terlaporList, item)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return fmt.Errorf("decision: iterasi terlapor: %w", err)
+		return "", fmt.Errorf("decision: iterasi terlapor: %w", err)
 	}
 	rows.Close()
 
@@ -317,35 +337,29 @@ func ensureAllTerlaporAnalyzed(ctx context.Context, q db.DBTX, reportID int64, r
 				  )
 			)`, reportID, item.id,
 		).Scan(&complete); err != nil {
-			return fmt.Errorf("decision: periksa kelengkapan analisis: %w", err)
+			return "", fmt.Errorf("decision: periksa kelengkapan analisis: %w", err)
 		}
 		if !complete {
 			name := item.name
 			if name == "" {
 				name = "tanpa nama"
 			}
-			return httpx.ErrConflict("Analisis untuk semua terlapor wajib disimpan sebelum kesimpulan. Terlapor " + name + " belum dianalisis.")
+			return "", httpx.ErrConflict("Analisis untuk semua terlapor wajib disimpan sebelum kesimpulan. Terlapor " + name + " belum dianalisis.")
 		}
 	}
-	if len(terlaporList) == 0 {
-		return nil
-	}
 
-	var proven, total int
+	var proven int
 	if err := q.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE outcome = 'TERBUKTI'), count(*)
+		SELECT count(*) FILTER (WHERE outcome = 'TERBUKTI')
 		FROM case_analyses
 		WHERE report_id = $1`, reportID,
-	).Scan(&proven, &total); err != nil {
-		return fmt.Errorf("decision: agregat analisis: %w", err)
+	).Scan(&proven); err != nil {
+		return "", fmt.Errorf("decision: agregat analisis: %w", err)
 	}
-	if proven > 0 && result != conclusionTerbukti {
-		return httpx.ErrConflict("Hasil kesimpulan harus TERBUKTI karena terdapat terlapor yang dinyatakan terbukti.")
+	if proven > 0 {
+		return conclusionTerbukti, nil
 	}
-	if total > 0 && proven == 0 && result != conclusionTidakTerbukti {
-		return httpx.ErrConflict("Hasil kesimpulan harus TIDAK_TERBUKTI karena tidak ada terlapor yang dinyatakan terbukti.")
-	}
-	return nil
+	return conclusionTidakTerbukti, nil
 }
 
 // SubmitConclusion mengajukan kesimpulan yang masih DRAF dan memindahkan kasus
@@ -374,8 +388,15 @@ func (s *Service) SubmitConclusion(
 			return httpx.ErrConflict("Kesimpulan hanya dapat diajukan saat status PEMERIKSAAN.")
 		}
 		if access.conclusionResult != nil {
-			if err := ensureAllTerlaporAnalyzed(ctx, tx, reportID, *access.conclusionResult); err != nil {
+			// R26: hasil tersimpan harus masih sama dengan agregat analisis saat
+			// diajukan; bila analisis berubah setelah draf disimpan, draf wajib
+			// disimpan ulang agar rekomendasi ikut divalidasi terhadap hasil baru.
+			result, err := deriveConclusionResult(ctx, tx, reportID)
+			if err != nil {
 				return err
+			}
+			if result != *access.conclusionResult {
+				return httpx.ErrConflict("Hasil kesimpulan berubah karena analisis per terlapor berubah. Simpan ulang kesimpulan sebelum mengajukan.")
 			}
 		}
 

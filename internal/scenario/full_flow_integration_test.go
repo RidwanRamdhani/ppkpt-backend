@@ -233,10 +233,9 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	satgasDecision := decision.Actor{UserID: satgas, Role: auth.RoleSatgas}
 	conclusion, err := decisionSvc.SaveConclusion(ctx, satgasDecision, reportID,
 		decision.ConclusionRequest{
-			Result:  "TERBUKTI",
 			Summary: "Perbuatan terbukti berdasarkan BAI dan keterangan peserta pemeriksaan.",
 			Recommendations: []decision.RecommendationRequest{
-				{FollowupID: "R04"},
+				{FollowupID: "R05"},
 			},
 		}, scenarioIP)
 	if err != nil {
@@ -244,6 +243,10 @@ func TestIntegrasiAlurPenuhLaporSampaiSelesai(t *testing.T) {
 	}
 	if conclusion.SubmissionStatus != "DRAF" {
 		t.Fatalf("submission_status = %q, ingin DRAF", conclusion.SubmissionStatus)
+	}
+	// R26: hasil kesimpulan diturunkan dari agregat analisis per terlapor.
+	if conclusion.Result != "TERBUKTI" {
+		t.Fatalf("result = %q, ingin TERBUKTI", conclusion.Result)
 	}
 	submitted, err := decisionSvc.SubmitConclusion(ctx, satgasDecision, reportID, scenarioIP)
 	if err != nil {

@@ -35,10 +35,6 @@ const (
 // memiliki CHECK, tetapi validasi di sini memberi pesan per-field dan mencegah
 // nilai tak dikenal menyentuh database.
 var (
-	validResults = map[string]struct{}{
-		conclusionTerbukti:      {},
-		conclusionTidakTerbukti: {},
-	}
 	validDecisionTypes = map[string]struct{}{
 		decisionSanksi:        {},
 		decisionTidakTerbukti: {},
@@ -74,6 +70,9 @@ type RecommendationInput struct {
 }
 
 // ConclusionRequest adalah body POST /api/cases/{id}/conclusion.
+// Result dipertahankan hanya untuk kompatibilitas bundle lama; sejak R26
+// hasil kesimpulan diturunkan dari agregat analisis per terlapor dan nilai
+// yang dikirim klien diabaikan.
 type ConclusionRequest struct {
 	Result          string                  `json:"result"`
 	Summary         string                  `json:"summary"`
@@ -81,24 +80,20 @@ type ConclusionRequest struct {
 }
 
 // ConclusionInput adalah kesimpulan yang sudah divalidasi dan siap ditulis.
+// Result belum ada di sini karena baru diturunkan dari agregat analisis di
+// dalam transaksi penyimpanan (R26).
 type ConclusionInput struct {
-	Result          string
 	Summary         string
 	Recommendations []RecommendationInput
 }
 
 // Validate menormalkan dan memeriksa kesimpulan beserta rekomendasinya.
-// Sejak R19 kedua hasil kesimpulan wajib memiliki minimal satu rekomendasi;
-// tiap baris memakai FollowupID master atau pasangan legacy Category+Severity.
+// Sejak R26 hasil (TERBUKTI/TIDAK_TERBUKTI) bukan bagian dari validasi input:
+// nilainya diturunkan backend dari agregat analisis per terlapor, lalu aturan
+// yang bergantung pada hasil diperiksa oleh validateConclusionForResult.
+// Tiap baris memakai FollowupID master atau pasangan legacy Category+Severity.
 func (r ConclusionRequest) Validate() (ConclusionInput, *httpx.AppError) {
 	fields := make(map[string]string)
-
-	result := trimText(r.Result)
-	if result == "" {
-		fields["result"] = "Hasil kesimpulan wajib diisi."
-	} else if _, ok := validResults[result]; !ok {
-		fields["result"] = "Nilai harus TERBUKTI atau TIDAK_TERBUKTI."
-	}
 
 	summary := trimText(r.Summary)
 	if summary == "" {
@@ -136,20 +131,31 @@ func (r ConclusionRequest) Validate() (ConclusionInput, *httpx.AppError) {
 		})
 	}
 
-	if _, ok := validResults[result]; ok && len(recommendations) == 0 {
-		fields["recommendations"] = "Kesimpulan wajib memiliki minimal satu rekomendasi."
-	}
-
 	if len(fields) > 0 {
 		appErr := httpx.ErrValidation("Data kesimpulan belum lengkap atau tidak valid.")
 		appErr.Fields = fields
 		return ConclusionInput{}, appErr
 	}
 	return ConclusionInput{
-		Result:          result,
 		Summary:         summary,
 		Recommendations: recommendations,
 	}, nil
+}
+
+// validateConclusionForResult memeriksa aturan kesimpulan yang bergantung pada
+// hasil turunan (R26). Sejak R24 hanya kesimpulan TERBUKTI yang wajib memiliki
+// minimal satu rekomendasi tingkat kasus (R05–R08); TIDAK_TERBUKTI boleh
+// kosong karena pemulihan terlapor (R01–R03) dicatat pada analisis per
+// terlapor.
+func validateConclusionForResult(result string, recommendations []RecommendationInput) *httpx.AppError {
+	if result != conclusionTerbukti || len(recommendations) > 0 {
+		return nil
+	}
+	appErr := httpx.ErrValidation("Data kesimpulan belum lengkap atau tidak valid.")
+	appErr.Fields = map[string]string{
+		"recommendations": "Kesimpulan terbukti wajib memiliki minimal satu rekomendasi tingkat kasus.",
+	}
+	return appErr
 }
 
 // DecisionRequest adalah body POST /api/cases/{id}/decision.

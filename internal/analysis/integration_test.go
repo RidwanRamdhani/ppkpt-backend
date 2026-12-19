@@ -165,13 +165,13 @@ func validAnalysis(partyID int64) analysis.AnalysisRequest {
 		PartyID:          partyID,
 		Outcome:          analysis.OutcomeTerbukti,
 		Track:            analysis.TrackPPKPT,
-		ViolationID:      "SEKSUAL",
+		ViolationIDs:     []string{"SEKSUAL"},
 		SanctionID:       "S006",
 		DeliberationNote: "Musyawarah Satgas 18 Des.",
 		Factors: []analysis.FactorRequest{
 			{FactorID: "AGGRAVATING_03", EvidenceNote: "BAI hal. 3"},
 		},
-		FollowupIDs: []string{"R04", "R05"},
+		FollowupIDs: []string{"R04"},
 	}
 }
 
@@ -197,13 +197,16 @@ func TestIntegrationSaveAnalysisUpsertDanProyeksi(t *testing.T) {
 	if view.LegalBasis == nil || view.LegalBasis.Clause.Locator != "12" || view.LegalBasis.RegulationID != "PM55" {
 		t.Errorf("dasar hukum = %+v", view.LegalBasis)
 	}
+	if len(view.ViolationIDs) != 1 || view.ViolationIDs[0] != "SEKSUAL" || len(view.Violations) != 1 || view.Violations[0].Label == "" {
+		t.Errorf("unsur pelanggaran = %+v / %+v", view.ViolationIDs, view.Violations)
+	}
 	if view.Sanction == nil || view.Sanction.ID != "S006" || view.Sanction.Track != "PPKPT" {
 		t.Errorf("sanksi = %+v", view.Sanction)
 	}
 	if len(view.Factors) != 1 || view.Factors[0].EvidenceNote != "BAI hal. 3" {
 		t.Errorf("faktor = %+v", view.Factors)
 	}
-	if len(view.Followups) != 2 || len(view.FollowupIDs) != 2 {
+	if len(view.Followups) != 1 || len(view.FollowupIDs) != 1 || view.FollowupIDs[0] != "R04" {
 		t.Errorf("followup = %+v", view.Followups)
 	}
 	if got := e.auditCount(reportID, audit.ActionAnalysisSaved); got != 1 {
@@ -211,12 +214,13 @@ func TestIntegrationSaveAnalysisUpsertDanProyeksi(t *testing.T) {
 	}
 
 	// Upsert: baris tetap satu, faktor & followup diganti utuh, dan kini
-	// mendukung lebih dari satu sanksi master per analisis.
+	// mendukung lebih dari satu unsur pelanggaran dan sanksi master per analisis.
 	updated := validAnalysis(partyID)
+	updated.ViolationIDs = []string{"SEKSUAL", "PSIKIS"}
 	updated.SanctionID = ""
 	updated.SanctionIDs = []string{"S002", "S003"}
 	updated.Factors = nil
-	updated.FollowupIDs = []string{"R05"}
+	updated.FollowupIDs = []string{"R04"}
 	view, err = e.svc.SaveAnalysis(ctx, satgasActor(e.satgasA), reportID, updated, "")
 	if err != nil {
 		t.Fatalf("SaveAnalysis upsert: %v", err)
@@ -227,7 +231,16 @@ func TestIntegrationSaveAnalysisUpsertDanProyeksi(t *testing.T) {
 	if len(view.Sanctions) != 2 || len(view.SanctionIDs) != 2 || view.SanctionIDs[0] != "S002" || view.SanctionIDs[1] != "S003" {
 		t.Errorf("sanksi multi = %+v / %+v", view.Sanctions, view.SanctionIDs)
 	}
-	if len(view.Factors) != 0 || len(view.FollowupIDs) != 1 || view.FollowupIDs[0] != "R05" {
+	if len(view.ViolationIDs) != 2 || view.ViolationIDs[0] != "PSIKIS" || view.ViolationIDs[1] != "SEKSUAL" {
+		t.Errorf("unsur multi = %+v", view.ViolationIDs)
+	}
+	if len(view.Violations) != 2 || view.Violations[0].Label == "" || view.Violations[1].Clause.Locator == "" {
+		t.Errorf("detail unsur multi = %+v", view.Violations)
+	}
+	if view.LegalBasis == nil || view.LegalBasis.ViolationID != "PSIKIS" {
+		t.Errorf("legal_basis kompatibilitas = %+v", view.LegalBasis)
+	}
+	if len(view.Factors) != 0 || len(view.FollowupIDs) != 1 || view.FollowupIDs[0] != "R04" {
 		t.Errorf("relasi upsert = faktor %+v followup %+v", view.Factors, view.FollowupIDs)
 	}
 	var pivotCount int
@@ -239,8 +252,19 @@ func TestIntegrationSaveAnalysisUpsertDanProyeksi(t *testing.T) {
 	if pivotCount != 2 {
 		t.Fatalf("pivot sanksi = %d, ingin 2", pivotCount)
 	}
-	// Legacy request sanction_id tunggal tetap diterima.
+	var violationPivotCount int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM case_analysis_violations WHERE analysis_id = $1`,
+		view.ID).Scan(&violationPivotCount); err != nil {
+		t.Fatalf("hitung pivot unsur: %v", err)
+	}
+	if violationPivotCount != 2 {
+		t.Fatalf("pivot unsur = %d, ingin 2", violationPivotCount)
+	}
+	// Legacy request sanction_id & violation_id tunggal tetap diterima.
 	legacy := validAnalysis(partyID)
+	legacy.ViolationIDs = nil
+	legacy.ViolationID = "FISIK"
 	legacy.SanctionID = "S001"
 	legacyView, err := e.svc.SaveAnalysis(ctx, satgasActor(e.satgasA), reportID, legacy, "")
 	if err != nil {
@@ -248,6 +272,9 @@ func TestIntegrationSaveAnalysisUpsertDanProyeksi(t *testing.T) {
 	}
 	if len(legacyView.SanctionIDs) != 1 || legacyView.SanctionIDs[0] != "S001" {
 		t.Errorf("legacy sanksi = %+v", legacyView.SanctionIDs)
+	}
+	if len(legacyView.ViolationIDs) != 1 || legacyView.ViolationIDs[0] != "FISIK" {
+		t.Errorf("legacy unsur = %+v", legacyView.ViolationIDs)
 	}
 	var count int
 	if err := e.pool.QueryRow(ctx,
@@ -378,6 +405,21 @@ func TestIntegrationAnalysisKunciStatusDanValidasi(t *testing.T) {
 	_, err = e.svc.SaveAnalysis(ctx, actor, reportID, req, "")
 	appErrStatus(t, err, http.StatusUnprocessableEntity)
 
+	// Revisi R24: followup tingkat kasus (R05–R08) ditolak di analisis per terlapor.
+	req = validAnalysis(partyID)
+	req.FollowupIDs = []string{"R05"}
+	_, err = e.svc.SaveAnalysis(ctx, actor, reportID, req, "")
+	appErrStatus(t, err, http.StatusUnprocessableEntity)
+	req.FollowupIDs = []string{"R04", "R06"}
+	_, err = e.svc.SaveAnalysis(ctx, actor, reportID, req, "")
+	appErrStatus(t, err, http.StatusUnprocessableEntity)
+
+	// Revisi R25: unsur pelanggaran tidak dikenal ditolak.
+	req = validAnalysis(partyID)
+	req.ViolationIDs = []string{"TIDAK_ADA"}
+	_, err = e.svc.SaveAnalysis(ctx, actor, reportID, req, "")
+	appErrStatus(t, err, http.StatusUnprocessableEntity)
+
 	// Faktor cukup dipilih (checkmark); catatan bukti tidak lagi wajib.
 	req = validAnalysis(partyID)
 	req.Factors = []analysis.FactorRequest{{FactorID: "AGGRAVATING_03"}}
@@ -385,15 +427,16 @@ func TestIntegrationAnalysisKunciStatusDanValidasi(t *testing.T) {
 		t.Fatalf("SaveAnalysis faktor tanpa bukti seharusnya diterima: %v", err)
 	}
 
-	// Jalur KODE_ETIK terpisah dan memakai sanksi KODE_ETIK.
+	// Jalur KODE_ETIK terpisah, memakai sanksi KODE_ETIK, dan mendukung
+	// lebih dari satu unsur pelanggaran Kode Etik (R25).
 	ethics := analysis.AnalysisRequest{
-		PartyID:           partyID,
-		Outcome:           analysis.OutcomeTerbukti,
-		Track:             analysis.TrackKodeEtik,
-		EthicsViolationID: "E01",
-		SanctionID:        "S023",
-		DeliberationNote:  "Jalur etik terpisah.",
-		FollowupIDs:       []string{"R04"},
+		PartyID:            partyID,
+		Outcome:            analysis.OutcomeTerbukti,
+		Track:              analysis.TrackKodeEtik,
+		EthicsViolationIDs: []string{"E01", "E03"},
+		SanctionID:         "S023",
+		DeliberationNote:   "Jalur etik terpisah.",
+		FollowupIDs:        []string{"R04"},
 	}
 	view, err := e.svc.SaveAnalysis(ctx, actor, reportID, ethics, "")
 	if err != nil {
@@ -401,6 +444,12 @@ func TestIntegrationAnalysisKunciStatusDanValidasi(t *testing.T) {
 	}
 	if view.Track != "KODE_ETIK" || view.MasterVersionID != "TELU_ETIK_MHS_V1" {
 		t.Errorf("analisis etik = %+v", view)
+	}
+	if len(view.EthicsViolationIDs) != 2 || view.EthicsViolationIDs[0] != "E01" || view.EthicsViolationIDs[1] != "E03" {
+		t.Errorf("unsur etik = %+v", view.EthicsViolationIDs)
+	}
+	if len(view.EthicsViolations) != 2 || view.EthicsViolations[0].Label == "" || view.EthicsViolations[1].Clause.Locator == "" {
+		t.Errorf("detail unsur etik = %+v", view.EthicsViolations)
 	}
 	if view.LegalBasis == nil || view.LegalBasis.EthicsViolationID != "E01" || view.LegalBasis.RegulationID != "TELU_ETIK_MHS" {
 		t.Errorf("dasar hukum etik = %+v", view.LegalBasis)
