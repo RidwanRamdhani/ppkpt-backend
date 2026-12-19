@@ -3,7 +3,9 @@ package cases_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/cases"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/letter"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/notification"
 )
@@ -42,12 +45,25 @@ func TestIntegrasiSuratTugas(t *testing.T) {
 	reportID := e.report(reportSeed{suffix: "61", status: "DILAPORKAN", violation: "FISIK"})
 	admin := cases.Actor{UserID: e.satgasA, Role: auth.RoleAdmin}
 	satgas := cases.Actor{UserID: e.satgasB, Role: auth.RoleSatgas}
-	number := "ST/" + e.prefix + "/PPKPT/2026"
+	manualNumber := "777/ST/MANUAL/2026"
+	year := time.Now().In(deadline.Jakarta).Year()
+	autoNumber := regexp.MustCompile(fmt.Sprintf(`^\d{3,}/ST/PPKPT/[IVX]+/%d$`, year))
+	letterSeq := func() int {
+		t.Helper()
+		var value int
+		if err := e.pool.QueryRow(ctx,
+			`SELECT COALESCE((SELECT last_value FROM letter_sequences WHERE kind = 'ST' AND period = $1), 0)`,
+			year).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
 
 	input := cases.AssignInput{
 		UserID: e.satgasB, ReviewDueAt: dueDate(7), ExamDueAt: dueDate(30),
 		Letter: &cases.LetterInput{
-			LetterNumber: number,
+			// Nomor manual dari klien lama diabaikan; sistem yang menerbitkan.
+			LetterNumber: manualNumber,
 			LetterDate:   "2026-12-17",
 			ChairName:    "Ketua Satgas Uji",
 			ChairNIP:     "1001",
@@ -57,13 +73,17 @@ func TestIntegrasiSuratTugas(t *testing.T) {
 		},
 	}
 
-	// Pratinjau tidak menyimpan apa pun.
+	// Pratinjau tidak menyimpan apa pun dan tidak mengalokasikan nomor.
+	seqBefore := letterSeq()
 	preview, filename, err := svc.PreviewLetter(ctx, admin, reportID, input)
 	if err != nil {
 		t.Fatalf("PreviewLetter: %v", err)
 	}
 	if !bytes.HasPrefix(preview, []byte("%PDF")) || filename == "" {
 		t.Fatalf("pratinjau bukan PDF (%q)", filename)
+	}
+	if seqAfter := letterSeq(); seqAfter != seqBefore {
+		t.Fatalf("pratinjau mengalokasikan nomor: %d -> %d", seqBefore, seqAfter)
 	}
 	var stored int
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM assignment_letters WHERE case_id = $1`, reportID).Scan(&stored); err != nil {
@@ -78,9 +98,14 @@ func TestIntegrasiSuratTugas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Assign dengan surat: %v", err)
 	}
-	if result.Letter == nil || result.Letter.ID == 0 || result.Letter.LetterNumber != number ||
-		result.Letter.Status != cases.LetterStatusAwaitingSignature {
+	if result.Letter == nil || result.Letter.ID == 0 ||
+		result.Letter.Status != cases.LetterStatusAwaitingSignature ||
+		!autoNumber.MatchString(result.Letter.LetterNumber) || result.Letter.LetterNumber == manualNumber {
 		t.Fatalf("surat draf tidak terbit: %+v", result.Letter)
+	}
+	number := result.Letter.LetterNumber
+	if after := letterSeq(); after != seqBefore+1 {
+		t.Errorf("nomor urut surat tugas = %d, ingin %d", after, seqBefore+1)
 	}
 	members := result.Letter.Members
 	if len(members) != 2 || members[0].UserID != e.satgasB || members[0].Description != letter.LeadDescription ||
@@ -250,32 +275,33 @@ func TestIntegrasiSuratTugas(t *testing.T) {
 		t.Errorf("LetterDefaults = %+v, %v", defaults, err)
 	}
 
-	// Nomor surat tidak boleh dipakai ulang; penugasan dibatalkan seluruhnya.
-	other := e.report(reportSeed{suffix: "62", status: "DILAPORKAN", violation: "FISIK"})
-	_, err = svc.Assign(ctx, admin, other, input, "")
-	appErr := appErrorOf(t, err)
-	if appErr.Status != http.StatusUnprocessableEntity || appErr.Fields["letter.letter_number"] == "" {
-		t.Fatalf("nomor ganda: %+v", appErr)
+	// Nomor diterbitkan sistem: kasus lain mendapat nomor baru yang unik,
+	// bukan memakai nomor manual dari form.
+	second := e.report(reportSeed{suffix: "62", status: "DILAPORKAN", violation: "FISIK"})
+	secondResult, err := svc.Assign(ctx, admin, second, input, "")
+	if err != nil {
+		t.Fatalf("penugasan kasus kedua: %v", err)
 	}
-	var assigned *int64
-	if err := e.pool.QueryRow(ctx, `SELECT assigned_to FROM reports WHERE id = $1`, other).Scan(&assigned); err != nil {
-		t.Fatal(err)
+	if secondResult.Letter == nil || secondResult.Letter.LetterNumber == number ||
+		!autoNumber.MatchString(secondResult.Letter.LetterNumber) {
+		t.Errorf("nomor surat kedua = %+v", secondResult.Letter)
 	}
-	if assigned != nil {
-		t.Errorf("penugasan tetap tersimpan meski surat gagal (assigned_to=%d)", *assigned)
-	}
-	if _, _, err := svc.PreviewLetter(ctx, admin, other, input); appErrorOf(t, err).Fields["letter.letter_number"] == "" {
-		t.Errorf("pratinjau nomor ganda seharusnya ditolak: %v", err)
+	if after := letterSeq(); after != seqBefore+2 {
+		t.Errorf("nomor urut setelah surat kedua = %d, ingin %d", after, seqBefore+2)
 	}
 
-	// Anggota yang bukan Satgas aktif ditolak.
+	// Anggota yang bukan Satgas aktif ditolak; nomor tidak ikut terpakai.
+	other := e.report(reportSeed{suffix: "63", status: "DILAPORKAN", violation: "FISIK"})
+	seqBeforeBad := letterSeq()
 	bad := input
 	badLetter := *input.Letter
-	badLetter.LetterNumber = number + "-B"
 	badLetter.Members = []cases.LetterMemberInput{{UserID: e.pejabat}}
 	bad.Letter = &badLetter
 	if _, err := svc.Assign(ctx, admin, other, bad, ""); appErrorOf(t, err).Status != http.StatusUnprocessableEntity {
 		t.Errorf("pejabat sebagai anggota seharusnya ditolak: %v", err)
+	}
+	if after := letterSeq(); after != seqBeforeBad {
+		t.Errorf("penugasan gagal membakar nomor: %d -> %d", seqBeforeBad, after)
 	}
 
 	// Kasus tanpa surat: 404, termasuk saat mengunggah.

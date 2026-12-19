@@ -11,6 +11,7 @@ import (
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/letter"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/numbering"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/workflow"
 	"github.com/jackc/pgx/v5"
@@ -88,16 +89,13 @@ func (s *Service) PreviewLetter(ctx context.Context, actor Actor, reportID int64
 		return nil, "", httpx.ErrConflict("Kasus sudah selesai dan tidak dapat ditugaskan.")
 	}
 
-	// Nomor surat yang sudah dipakai diberitahukan sejak pratinjau agar admin
-	// tidak perlu kembali dari tahap simpan.
-	if err := checkLetterNumber(ctx, s.pool, valid.number); err != nil {
-		return nil, "", err
-	}
+	// Nomor surat diterbitkan sistem saat simpan; pratinjau memakai placeholder
+	// agar tidak ada nomor yang terpakai sia-sia.
 	members, err := resolveLetterMembers(ctx, s.pool, valid.members)
 	if err != nil {
 		return nil, "", err
 	}
-	pdf, err := letter.Render(letterData(valid, caseNumber, members))
+	pdf, err := letter.Render(letterData(numbering.Placeholder, valid, caseNumber, members))
 	if err != nil {
 		return nil, "", fmt.Errorf("cases: render surat tugas: %w", err)
 	}
@@ -191,13 +189,13 @@ func resolveLetterMembers(ctx context.Context, q letterQuerier, members []Letter
 	return out, nil
 }
 
-func letterData(valid validLetter, caseNumber string, members []letterMember) letter.Data {
+func letterData(number string, valid validLetter, caseNumber string, members []letterMember) letter.Data {
 	rows := make([]letter.Member, len(members))
 	for i, m := range members {
 		rows[i] = letter.Member{Name: m.Name, NIP: m.NIP, Description: m.Description}
 	}
 	return letter.Data{
-		LetterNumber: valid.number,
+		LetterNumber: number,
 		LetterDate:   valid.date,
 		City:         letter.DefaultCity,
 		ChairName:    valid.chairName,
@@ -205,23 +203,6 @@ func letterData(valid validLetter, caseNumber string, members []letterMember) le
 		CaseNumber:   strings.TrimSpace(caseNumber),
 		Members:      rows,
 	}
-}
-
-// checkLetterNumber menolak nomor surat yang sudah dipakai surat tugas lain.
-// Constraint UNIQUE di database tetap menjadi pengaman terakhir.
-func checkLetterNumber(ctx context.Context, q letterQuerier, number string) error {
-	var taken bool
-	if err := q.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM assignment_letters WHERE letter_number = $1)`,
-		number).Scan(&taken); err != nil {
-		return fmt.Errorf("cases: periksa nomor surat: %w", err)
-	}
-	if taken {
-		appErr := httpx.ErrValidation("Nomor surat sudah dipakai surat tugas lain.")
-		appErr.Fields = map[string]string{letterFieldPrefix + "letter_number": "Nomor surat sudah dipakai surat tugas lain."}
-		return appErr
-	}
-	return nil
 }
 
 // issueLetter merender dan menyimpan surat tugas sebagai DRAF beserta
@@ -239,9 +220,6 @@ func (s *Service) issueLetter(
 	pending assignment,
 	ip string,
 ) (LetterSummary, error) {
-	if err := checkLetterNumber(ctx, tx, valid.number); err != nil {
-		return LetterSummary{}, err
-	}
 	// Satu kasus hanya boleh punya satu surat yang menunggu tanda tangan,
 	// agar tidak ada dua calon PJ yang bersaing.
 	var waiting bool
@@ -259,7 +237,13 @@ func (s *Service) issueLetter(
 	if err != nil {
 		return LetterSummary{}, err
 	}
-	pdf, err := letter.Render(letterData(valid, caseNumber, members))
+	// Nomor diterbitkan sistem dalam transaksi yang sama dengan penyimpanan:
+	// gagal simpan = nomor ikut batal (tidak ada nomor bolong).
+	number, err := numbering.Next(ctx, tx, numbering.KindAssignmentLetter, s.now())
+	if err != nil {
+		return LetterSummary{}, err
+	}
+	pdf, err := letter.Render(letterData(number, valid, caseNumber, members))
 	if err != nil {
 		return LetterSummary{}, fmt.Errorf("cases: render surat tugas: %w", err)
 	}
@@ -276,7 +260,7 @@ func (s *Service) issueLetter(
 	}
 
 	summary := LetterSummary{
-		LetterNumber: valid.number,
+		LetterNumber: number,
 		LetterDate:   valid.date.Format(dueDateLayout),
 		ChairName:    valid.chairName,
 		ChairNIP:     valid.chairNIP,
@@ -289,7 +273,7 @@ func (s *Service) issueLetter(
 			 members, pdf, created_by, assignee_id, assign_note, review_due_at, exam_due_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12, $13)
 		RETURNING id, created_at`,
-		reportID, valid.number, valid.date, letter.DefaultCity, valid.chairName, valid.chairNIP,
+		reportID, number, valid.date, letter.DefaultCity, valid.chairName, valid.chairNIP,
 		membersJSON, pdf, actor.UserID, pending.userID, pending.note, pending.reviewDue, pending.examDue,
 	).Scan(&summary.ID, &summary.IssuedAt); err != nil {
 		return LetterSummary{}, fmt.Errorf("cases: simpan surat tugas: %w", err)
@@ -317,7 +301,7 @@ func (s *Service) issueLetter(
 		IP:        ip,
 		Detail: map[string]any{
 			"letter_id":     summary.ID,
-			"letter_number": valid.number,
+			"letter_number": number,
 			"assignee_id":   pending.userID,
 			"member_ids":    memberIDs,
 		},

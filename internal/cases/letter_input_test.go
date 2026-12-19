@@ -24,7 +24,7 @@ func TestValidateLetter_PJSelaluBarisPertama(t *testing.T) {
 	if len(fields) != 0 {
 		t.Fatalf("fields = %v", fields)
 	}
-	if got.number != "001/ST/PPKPT/XII/2026" || got.chairName != "Dr. Siti Rahmawati" {
+	if got.chairName != "Dr. Siti Rahmawati" {
 		t.Errorf("teks tidak dirapikan: %+v", got)
 	}
 	if got.date.Format("2006-01-02") != "2026-12-17" {
@@ -47,12 +47,17 @@ func TestValidateLetter_PJDitambahkanBilaTidakDipilih(t *testing.T) {
 }
 
 func TestValidateLetter_FieldWajibDanFormat(t *testing.T) {
+	// Nomor surat tidak lagi divalidasi dari form: diterbitkan sistem saat
+	// simpan. Field lama yang tetap dikirim tidak menimbulkan galat.
 	fields := map[string]string{}
-	validateLetter(LetterInput{LetterDate: "17-12-2026", ChairNIP: "12\n34"}, 1, fields)
-	for _, key := range []string{"letter.letter_number", "letter.chair_name", "letter.chair_nip", "letter.letter_date"} {
+	validateLetter(LetterInput{LetterNumber: "nomor bebas", LetterDate: "17-12-2026", ChairNIP: "12\n34"}, 1, fields)
+	for _, key := range []string{"letter.chair_name", "letter.chair_nip", "letter.letter_date"} {
 		if fields[key] == "" {
 			t.Errorf("field %s seharusnya error; fields = %v", key, fields)
 		}
+	}
+	if fields["letter.letter_number"] != "" {
+		t.Errorf("letter_number seharusnya diabaikan; fields = %v", fields)
 	}
 }
 

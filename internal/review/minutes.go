@@ -12,8 +12,10 @@ import (
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/evidence"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/letter"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/numbering"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/jackc/pgx/v5"
@@ -22,14 +24,15 @@ import (
 // Berita Acara Pengaduan (BAP) dibuat sistem dari data kasus, bukan
 // diunggah. Satgas PJ membuka draf yang sudah terisi otomatis, melengkapi
 // data yang tidak tersimpan di sistem (mis. tempat/tanggal lahir, waktu
-// kejadian, nomor BAP), mempratinjau PDF, lalu menyimpannya sebagai berkas
-// kategori BAI sehingga tetap tampil dan dapat diunduh seperti sebelumnya.
+// kejadian), mempratinjau PDF, lalu menyimpannya sebagai berkas kategori BAI
+// sehingga tetap tampil dan dapat diunduh seperti sebelumnya. Nomor BAP
+// diterbitkan sistem saat simpan; pratinjau memakai placeholder.
 
 const (
 	maxMinutesShortRunes = 200
 	maxMinutesLongRunes  = 5000
 	maxMinutesPeople     = 10
-	maxMinutesChronology = 50
+	maxMinutesIncidents  = 50
 )
 
 // MinutesPerson adalah identitas satu pihak pada berita acara.
@@ -44,9 +47,15 @@ type MinutesPerson struct {
 	Birth    string `json:"birth"`
 }
 
-// MinutesChronology adalah satu baris rincian kejadian.
-type MinutesChronology struct {
+// MinutesIncident adalah satu kejadian pada berita acara dengan bentuk yang
+// sama seperti form pelaporan: tanggal mulai, tanggal akhir opsional (rentang),
+// waktu/jam opsional, lokasi, dan uraian. Baris Tanggal/Lokasi/Waktu Kejadian
+// dan tabel Rincian Kejadian pada PDF diturunkan dari daftar ini saat render.
+type MinutesIncident struct {
+	DateStart   string `json:"date_start"`
+	DateEnd     string `json:"date_end"`
 	Time        string `json:"time"`
+	Location    string `json:"location"`
 	Description string `json:"description"`
 }
 
@@ -54,18 +63,14 @@ type MinutesChronology struct {
 // dari data kasus; POST preview dan POST simpan menerimanya kembali setelah
 // diubah Satgas.
 type MinutesInput struct {
-	Number  string `json:"number"`
 	Subject string `json:"subject"`
 
 	Reporter MinutesPerson   `json:"reporter"`
 	Accused  []MinutesPerson `json:"accused"`
 	Victims  []MinutesPerson `json:"victims"`
 
-	IncidentDate     string              `json:"incident_date"`
-	IncidentLocation string              `json:"incident_location"`
-	IncidentTime     string              `json:"incident_time"`
-	ViolenceTypes    string              `json:"violence_types"`
-	Chronology       []MinutesChronology `json:"chronology"`
+	Incidents     []MinutesIncident `json:"incidents"`
+	ViolenceTypes string            `json:"violence_types"`
 
 	EvidenceTypes string `json:"evidence_types"`
 	EvidenceNote  string `json:"evidence_note"`
@@ -89,6 +94,7 @@ type MinutesInput struct {
 // MinutesResult adalah respons POST /api/cases/{id}/minutes.
 type MinutesResult struct {
 	EvidenceID   int64     `json:"evidence_id"`
+	LetterNumber string    `json:"letter_number"`
 	OriginalName string    `json:"original_name"`
 	SizeBytes    int64     `json:"size_bytes"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -139,8 +145,10 @@ func (s *Service) loadSavedMinutes(ctx context.Context, reportID int64) (Minutes
 	if saved.Victims == nil {
 		saved.Victims = []MinutesPerson{}
 	}
-	if saved.Chronology == nil {
-		saved.Chronology = []MinutesChronology{}
+	if saved.Incidents == nil {
+		// Isian tersimpan dari format lama (sebelum kejadian terstruktur);
+		// abaikan agar draf disusun ulang dari data kasus.
+		return MinutesInput{}, false, nil
 	}
 	saved.SavedAt = &savedAt
 	return saved, true, nil
@@ -157,16 +165,19 @@ func (s *Service) PreviewMinutes(ctx context.Context, actor Actor, reportID int6
 		return nil, "", err
 	}
 	caseNumber := strings.TrimSpace(access.caseNumber)
-	pdf, err := letter.RenderBAP(clean.toBAP(caseNumber))
+	pdf, err := letter.RenderBAP(clean.toBAP(caseNumber, numbering.Placeholder))
 	if err != nil {
 		return nil, "", fmt.Errorf("review: render berita acara: %w", err)
 	}
 	return pdf, letter.BAPFileName(caseNumber), nil
 }
 
-// SaveMinutes merender berita acara dan menyimpannya sebagai berkas BAI.
+// SaveMinutes merender berita acara bernomor, menyimpannya sebagai berkas BAI,
+// dan mencatat nomornya di registry bap_letters. Nomor diterbitkan sistem di
+// dalam transaksi yang sama dengan penyimpanan sehingga kegagalan simpan tidak
+// membakar nomor; setiap simpan berita acara mendapat nomor baru.
 func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, input MinutesInput, ip string) (MinutesResult, error) {
-	pdf, filename, err := s.PreviewMinutes(ctx, actor, reportID, input)
+	access, err := s.requireMinutesWriter(ctx, actor, reportID)
 	if err != nil {
 		return MinutesResult{}, err
 	}
@@ -182,19 +193,12 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 	if s.evidence == nil {
 		return MinutesResult{}, errors.New("review: layanan evidence tidak tersedia")
 	}
+	caseNumber := strings.TrimSpace(access.caseNumber)
 
-	stored, cleanup, err := s.evidence.StoreGenerated(ctx, filename, "application/pdf", ".pdf", pdf)
-	if err != nil {
-		return MinutesResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			cleanup()
-		}
-	}()
-
-	var result MinutesResult
+	var (
+		result  MinutesResult
+		cleanup func()
+	)
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		current, err := s.requireAssignee(ctx, tx, reportID, actor.UserID)
 		if err != nil {
@@ -203,6 +207,19 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 		if !caseEvidenceWritable(current.status) {
 			return httpx.ErrConflict("Berita acara tidak dapat dibuat pada tahap kasus ini.")
 		}
+		number, err := numbering.Next(ctx, tx, numbering.KindMinutes, s.now())
+		if err != nil {
+			return err
+		}
+		pdf, err := letter.RenderBAP(clean.toBAP(caseNumber, number))
+		if err != nil {
+			return fmt.Errorf("review: render berita acara: %w", err)
+		}
+		stored, storedCleanup, err := s.evidence.StoreGenerated(ctx, letter.BAPFileName(caseNumber), "application/pdf", ".pdf", pdf)
+		if err != nil {
+			return err
+		}
+		cleanup = storedCleanup
 		if err := s.evidence.SaveMetadata(ctx, tx, reportID, evidence.CategoryBAI, stored, &actor.UserID); err != nil {
 			return err
 		}
@@ -210,6 +227,12 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 			`SELECT id, uploaded_at FROM evidences WHERE stored_name = $1`,
 			stored[0].StoredName).Scan(&result.EvidenceID, &result.CreatedAt); err != nil {
 			return fmt.Errorf("review: baca berita acara tersimpan: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO bap_letters (report_id, evidence_id, letter_number, issued_by, issued_at)
+			VALUES ($1, $2, $3, $4, now())`,
+			reportID, result.EvidenceID, number, actor.UserID); err != nil {
+			return fmt.Errorf("review: catat nomor berita acara: %w", err)
 		}
 		// Isian disimpan agar berita acara berikutnya terisi dengan data yang
 		// sudah dilengkapi Satgas.
@@ -221,6 +244,9 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 			reportID, cleanJSON, actor.UserID); err != nil {
 			return fmt.Errorf("review: simpan isian berita acara: %w", err)
 		}
+		result.LetterNumber = number
+		result.OriginalName = stored[0].OriginalName
+		result.SizeBytes = stored[0].SizeBytes
 		return s.audit.Log(ctx, tx, audit.Event{
 			ActorType: audit.ActorUser,
 			UserID:    &actor.UserID,
@@ -229,17 +255,18 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 			EntityID:  &reportID,
 			IP:        ip,
 			Detail: map[string]any{
-				"evidence_id": result.EvidenceID,
-				"size_bytes":  len(pdf),
+				"evidence_id":   result.EvidenceID,
+				"size_bytes":    len(pdf),
+				"letter_number": number,
 			},
 		})
 	})
 	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		return MinutesResult{}, err
 	}
-	committed = true
-	result.OriginalName = stored[0].OriginalName
-	result.SizeBytes = stored[0].SizeBytes
 	return result, nil
 }
 
@@ -307,7 +334,6 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 		short(prefix+".birth", &p.Birth)
 	}
 
-	short("number", &in.Number)
 	short("subject", &in.Subject)
 	person("reporter", &in.Reporter, true)
 	if len(in.Accused) == 0 {
@@ -330,23 +356,60 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 		person(fmt.Sprintf("victims.%d", i), &in.Victims[i], true)
 	}
 
-	// Tanggal, lokasi, dan waktu boleh beberapa baris (satu per kejadian).
-	long("incident_date", &in.IncidentDate)
-	long("incident_location", &in.IncidentLocation)
-	long("incident_time", &in.IncidentTime)
+	// Kejadian mengikuti aturan form pelaporan: minimal satu kejadian;
+	// tanggal mulai, lokasi, dan uraian wajib; tanggal akhir (untuk rentang)
+	// dan waktu/jam opsional. Tanggal memakai WIB dan tidak boleh di masa depan.
 	short("violence_types", &in.ViolenceTypes)
-	if len(in.Chronology) == 0 {
-		fields["chronology"] = "Minimal satu baris kronologi."
-	} else if len(in.Chronology) > maxMinutesChronology {
-		fields["chronology"] = fmt.Sprintf("Maksimal %d baris kronologi.", maxMinutesChronology)
+	today := startOfDay(time.Now())
+	if len(in.Incidents) == 0 {
+		fields["incidents"] = "Minimal satu kejadian."
+	} else if len(in.Incidents) > maxMinutesIncidents {
+		fields["incidents"] = fmt.Sprintf("Maksimal %d kejadian.", maxMinutesIncidents)
 	}
-	rows := make([]MinutesChronology, 0, len(in.Chronology))
-	for i, row := range in.Chronology {
-		short(fmt.Sprintf("chronology.%d.time", i), &row.Time)
-		long(fmt.Sprintf("chronology.%d.description", i), &row.Description)
-		rows = append(rows, row)
+	incidents := make([]MinutesIncident, 0, len(in.Incidents))
+	for i, raw := range in.Incidents {
+		prefix := fmt.Sprintf("incidents.%d", i)
+		inc := MinutesIncident{
+			DateStart:   strings.TrimSpace(raw.DateStart),
+			DateEnd:     strings.TrimSpace(raw.DateEnd),
+			Time:        strings.TrimSpace(raw.Time),
+			Location:    strings.TrimSpace(raw.Location),
+			Description: strings.TrimSpace(strings.ReplaceAll(raw.Description, "\r\n", "\n")),
+		}
+		start, startErr := time.ParseInLocation(dateLayout, inc.DateStart, deadline.Jakarta)
+		switch {
+		case startErr != nil:
+			fields[prefix+".date_start"] = "Tanggal kejadian tidak valid (YYYY-MM-DD)."
+		case start.After(today):
+			fields[prefix+".date_start"] = "Tanggal kejadian tidak boleh di masa depan."
+		}
+		if inc.DateEnd != "" {
+			end, endErr := time.ParseInLocation(dateLayout, inc.DateEnd, deadline.Jakarta)
+			switch {
+			case endErr != nil:
+				fields[prefix+".date_end"] = "Tanggal akhir tidak valid (YYYY-MM-DD)."
+			case startErr == nil && end.Before(start):
+				fields[prefix+".date_end"] = "Tanggal akhir tidak boleh sebelum tanggal mulai."
+			case end.After(today):
+				fields[prefix+".date_end"] = "Tanggal akhir tidak boleh di masa depan."
+			}
+		}
+		if inc.Time != "" {
+			check(prefix+".time", inc.Time, maxMinutesShortRunes, false)
+		}
+		if inc.Location == "" {
+			fields[prefix+".location"] = required
+		} else {
+			check(prefix+".location", inc.Location, maxMinutesShortRunes, false)
+		}
+		if inc.Description == "" {
+			fields[prefix+".description"] = required
+		} else {
+			check(prefix+".description", inc.Description, maxMinutesLongRunes, true)
+		}
+		incidents = append(incidents, inc)
 	}
-	in.Chronology = rows
+	in.Incidents = incidents
 
 	long("evidence_types", &in.EvidenceTypes)
 	long("evidence_note", &in.EvidenceNote)
@@ -384,7 +447,7 @@ func checkMinutesText(fields map[string]string, field, value string, maxRunes in
 	}
 }
 
-func (in MinutesInput) toBAP(caseNumber string) letter.BAPData {
+func (in MinutesInput) toBAP(caseNumber, number string) letter.BAPData {
 	person := func(p MinutesPerson) letter.BAPPerson {
 		return letter.BAPPerson{
 			Name: p.Name, Gender: p.Gender, IDNumber: p.IDNumber, Unit: p.Unit,
@@ -398,20 +461,42 @@ func (in MinutesInput) toBAP(caseNumber string) letter.BAPData {
 		}
 		return out
 	}
-	chronology := make([]letter.BAPChronology, len(in.Chronology))
-	for i, row := range in.Chronology {
-		chronology[i] = letter.BAPChronology{Time: row.Time, Description: row.Description}
+	// Baris Tanggal/Lokasi/Waktu Kejadian dan tabel Rincian Kejadian pada PDF
+	// diturunkan dari daftar kejadian (sumber tunggal, sama seperti form
+	// pelaporan).
+	dates := make([]string, len(in.Incidents))
+	locations := make([]string, len(in.Incidents))
+	times := make([]string, len(in.Incidents))
+	chronology := make([]letter.BAPChronology, len(in.Incidents))
+	anyTime := false
+	for i, inc := range in.Incidents {
+		when := incidentDateLabel(inc.DateStart, inc.DateEnd)
+		dates[i] = when
+		locations[i] = inc.Location
+		times[i] = inc.Time
+		if inc.Time != "" {
+			anyTime = true
+		}
+		rowTime := when
+		if inc.Time != "" {
+			rowTime += ", " + inc.Time
+		}
+		chronology[i] = letter.BAPChronology{Time: rowTime, Description: inc.Description}
+	}
+	incidentTime := "-"
+	if anyTime {
+		incidentTime = numberedList(times)
 	}
 	return letter.BAPData{
 		CaseNumber:        caseNumber,
-		Number:            in.Number,
+		Number:            number,
 		Subject:           in.Subject,
 		Reporter:          person(in.Reporter),
 		Accused:           people(in.Accused),
 		Victims:           people(in.Victims),
-		IncidentDate:      in.IncidentDate,
-		IncidentLocation:  in.IncidentLocation,
-		IncidentTime:      in.IncidentTime,
+		IncidentDate:      numberedList(dates),
+		IncidentLocation:  numberedList(locations),
+		IncidentTime:      incidentTime,
 		ViolenceTypes:     in.ViolenceTypes,
 		Chronology:        chronology,
 		EvidenceTypes:     in.EvidenceTypes,
@@ -467,6 +552,24 @@ func unitOf(program, faculty *string) string {
 
 func formatDay(t time.Time) string {
 	return letter.FormatDate(t)
+}
+
+// incidentDateLabel memformat tanggal kejadian seperti pada template, mis.
+// "2 Desember 2026" atau rentang "2 – 5 Desember 2026".
+func incidentDateLabel(startRaw, endRaw string) string {
+	start, err := time.ParseInLocation(dateLayout, startRaw, deadline.Jakarta)
+	if err != nil {
+		return startRaw
+	}
+	label := formatDay(start)
+	if endRaw == "" {
+		return label
+	}
+	end, err := time.ParseInLocation(dateLayout, endRaw, deadline.Jakarta)
+	if err != nil || end.Equal(start) {
+		return label
+	}
+	return label + " – " + formatDay(end)
 }
 
 func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID int64) (MinutesInput, error) {
@@ -562,9 +665,9 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 		draft.Victims = []MinutesPerson{}
 	}
 
-	// Kejadian: setiap kejadian menjadi satu baris rincian. Bila lebih dari
-	// satu, tanggal dan lokasi kejadian mencantumkan semuanya dengan nomor yang
-	// sama seperti tabel rincian.
+	// Kejadian: diteruskan terstruktur agar form sama dengan form pelaporan;
+	// ringkasan tanggal/lokasi/waktu dan tabel rincian PDF diturunkan darinya
+	// saat render.
 	rows, err = s.pool.Query(ctx, `
 		SELECT date_start, date_end, location, description, COALESCE(time_info, '')
 		FROM incidents WHERE report_id = $1
@@ -572,9 +675,7 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 	if err != nil {
 		return MinutesInput{}, fmt.Errorf("review: baca kejadian untuk berita acara: %w", err)
 	}
-	draft.Chronology = []MinutesChronology{}
-	var dates, locations, times []string
-	anyTime := false
+	draft.Incidents = []MinutesIncident{}
 	for rows.Next() {
 		var (
 			start       time.Time
@@ -587,30 +688,20 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 			rows.Close()
 			return MinutesInput{}, fmt.Errorf("review: baca kejadian untuk berita acara: %w", err)
 		}
-		when := formatDay(start)
+		inc := MinutesIncident{
+			DateStart:   start.Format(dateLayout),
+			Time:        strings.TrimSpace(timeInfo),
+			Location:    strings.TrimSpace(location),
+			Description: strings.TrimSpace(description),
+		}
 		if end != nil && !end.Equal(start) {
-			when += " – " + formatDay(*end)
+			inc.DateEnd = end.Format(dateLayout)
 		}
-		timeInfo = strings.TrimSpace(timeInfo)
-		anyTime = anyTime || timeInfo != ""
-		dates = append(dates, when)
-		locations = append(locations, strings.TrimSpace(location))
-		times = append(times, timeInfo)
-		// Kolom Waktu tabel memuat tanggal dan jam (bila diisi pelapor).
-		rowTime := when
-		if timeInfo != "" {
-			rowTime += ", " + timeInfo
-		}
-		draft.Chronology = append(draft.Chronology, MinutesChronology{Time: rowTime, Description: strings.TrimSpace(description)})
+		draft.Incidents = append(draft.Incidents, inc)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return MinutesInput{}, fmt.Errorf("review: iterasi kejadian berita acara: %w", err)
-	}
-	draft.IncidentDate = numberedList(dates)
-	draft.IncidentLocation = numberedList(locations)
-	if anyTime {
-		draft.IncidentTime = numberedList(times)
 	}
 
 	// Jenis kekerasan dari master pelanggaran.
@@ -640,7 +731,7 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 	}
 	draft.EvidenceNote = strings.Join(notes, "\n")
 
-	// Pembuat laporan = PJ; "Mengetahui" = Ketua Satgas pada surat tugas
+	// Penyusun berita acara = PJ; "Mengetahui" = Ketua Satgas pada surat tugas
 	// terakhir kasus ini (bila ada).
 	if err := s.pool.QueryRow(ctx, `SELECT name FROM users WHERE id = $1`, actor.UserID).Scan(&draft.Author); err != nil {
 		return MinutesInput{}, fmt.Errorf("review: baca pembuat berita acara: %w", err)
@@ -654,11 +745,10 @@ func (s *Service) loadMinutesDraft(ctx context.Context, actor Actor, reportID in
 	}
 	draft.AcknowledgedBy = str(chair)
 
+	// Perihal ringkas dan konsisten; rincian jenis kekerasan sudah tercantum
+	// pada Bagian 4 "Jenis Kekerasan yang Dilakukan".
 	caseNumber = strings.TrimSpace(caseNumber)
 	draft.Subject = "Pengaduan dugaan kekerasan (kasus " + caseNumber + ")"
-	if draft.ViolenceTypes != "" {
-		draft.Subject = "Pengaduan dugaan " + strings.ToLower(draft.ViolenceTypes) + " (kasus " + caseNumber + ")"
-	}
 	return draft, nil
 }
 

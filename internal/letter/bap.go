@@ -70,8 +70,6 @@ const (
 	bapSize    = 11.0
 	bapLeading = 15.5
 	bapGap     = 10.0
-	// Baris kosong minimal tabel kronologi agar bisa dilengkapi tangan.
-	bapMinChronologyRows = 3
 )
 
 var (
@@ -124,14 +122,18 @@ func RenderBAP(d BAPData) ([]byte, error) {
 
 	r.y += 4
 	r.centered("BERITA ACARA PENGADUAN PPKPT", fontBold, 13, false)
-	for _, line := range []string{
+	// Baris kepala dibungkus selebar area tulis lalu tetap rata tengah agar
+	// Nomor/Perihal yang panjang tidak meluber melewati margin.
+	for _, entry := range []string{
 		"Telkom University",
 		"Direktorat Kemahasiswaan, Karir, dan Alumni",
 		"Nomor: " + d.Number,
 		"Perihal: " + d.Subject,
 	} {
-		r.y -= 3
-		r.centered(line, fontBold, 10, false)
+		for _, line := range wrap(entry, fontBold, 10, bapRight-bapLeft) {
+			r.y -= 3
+			r.centered(line, fontBold, 10, false)
+		}
 	}
 	r.y += bapGap
 
@@ -155,12 +157,10 @@ func RenderBAP(d BAPData) ([]byte, error) {
 	r.item("Jenis Kekerasan yang Dilakukan", d.ViolenceTypes)
 	r.bulletText("Rincian Kejadian:")
 	r.y += 6
+	// Tabel rincian hanya memuat kejadian yang ada (tanpa baris kosong).
 	rows := make([][]string, 0, len(d.Chronology))
 	for i, c := range d.Chronology {
 		rows = append(rows, []string{fmt.Sprintf("%d.", i+1), c.Time, c.Description})
-	}
-	for len(rows) < bapMinChronologyRows {
-		rows = append(rows, []string{fmt.Sprintf("%d.", len(rows)+1), "", ""})
 	}
 	width := bapRight - bapLeft
 	r.table([]float64{32, 112, width - 32 - 112}, []string{"No", "Waktu", "Kronologis"}, rows, 10)
@@ -186,28 +186,114 @@ func RenderBAP(d BAPData) ([]byte, error) {
 	r.heading("7. Harapan Pelapor")
 	r.block("Harapan terhadap penanganan kasus:", d.Expectation)
 
-	// 8. Pernyataan Pelapor: blok tanda tangan tidak dipotong.
-	r.ensureSpace(bapLeading*12 + 110)
+	// 8. Pernyataan Pelapor: baris pertama dua kolom — Pelapor (kiri) dan
+	// Penyusun Berita Acara (kanan); baris baru di tengah: Mengetahui, Ketua
+	// Satuan Tugas PPKPT. Seluruh blok tanda tangan dijaga utuh satu halaman.
+	const (
+		signatureGap    = 56.0 // ruang tanda tangan
+		signatureColGap = 36.0 // jarak antarkolom tanda tangan
+		signatureRowGap = 18.0 // jarak ke blok Mengetahui
+	)
+	statement := "Saya yang bertanda tangan di bawah ini menyatakan bahwa informasi yang saya berikan " +
+		"adalah benar adanya sesuai dengan pengetahuan saya."
+	contentWidth := bapRight - bapLeft
+	columnWidth := (contentWidth - signatureColGap) / 2
+	lineCount := func(text string, width float64) int {
+		total := 0
+		for _, part := range strings.Split(text, "\n") {
+			total += len(wrap(part, fontRegular, bapSize, width))
+		}
+		return total
+	}
+	sideNames := lineCount(d.ReporterName, columnWidth)
+	if n := lineCount(d.Author, columnWidth); n > sideNames {
+		sideNames = n
+	}
+	centerNames := lineCount(d.AcknowledgedBy, contentWidth)
+	attachmentLines := 0
+	if strings.TrimSpace(d.Attachments) != "" {
+		attachmentLines = lineCount(d.Attachments, contentWidth)
+	}
+	blockHeight := 4 + bapLeading + 6 + // heading
+		float64(lineCount(statement, contentWidth))*bapLeading + 6 +
+		bapLeading + // Lampiran
+		float64(attachmentLines)*bapLeading + 8 +
+		2*bapLeading + signatureGap + float64(sideNames)*bapLeading +
+		signatureRowGap +
+		2*bapLeading + signatureGap + float64(centerNames)*bapLeading
+	r.ensureSpace(blockHeight)
+
 	r.heading("8. Pernyataan Pelapor")
-	r.paragraphAt(bapLeft, "Saya yang bertanda tangan di bawah ini menyatakan bahwa informasi yang saya berikan "+
-		"adalah benar adanya sesuai dengan pengetahuan saya.", fontRegular, bapSize, bapLeading, false)
+	r.paragraphAt(bapLeft, statement, fontRegular, bapSize, bapLeading, false)
 	r.y += 6
-	r.paragraphAt(bapLeft, "Nama Pelapor: "+d.ReporterName, fontRegular, bapSize, bapLeading, false)
-	r.y += 40 // ruang tanda tangan pelapor
-	r.paragraphAt(bapLeft, "Pembuat Laporan: "+d.Author, fontRegular, bapSize, bapLeading, false)
-	r.y += 8
-	r.doc.line(bapLeft, r.y, bapRight, r.y, 0.6)
-	r.y += 18
 	r.paragraphAt(bapLeft, "Lampiran", fontRegular, bapSize, bapLeading, false)
 	if strings.TrimSpace(d.Attachments) != "" {
 		r.paragraphAt(bapLeft, d.Attachments, fontRegular, bapSize, bapLeading, false)
 	}
 	r.y += 8
-	r.paragraphAt(bapLeft, "Mengetahui,", fontRegular, bapSize, bapLeading, false)
-	r.y += 40 // ruang tanda tangan
-	r.labelValue(bapLeft, bapLeft+72, "Nama", d.AcknowledgedBy, fontRegular, fontRegular, bapSize, bapLeading)
+
+	// Baris pertama: Pelapor (kiri) dan Penyusun Berita Acara (kanan),
+	// masing-masing rata tengah pada kolomnya; kedua titik tengah kolom
+	// simetris terhadap tengah halaman.
+	leftCenter := bapLeft + columnWidth/2
+	rightCenter := bapRight - columnWidth/2
+	centerAt := func(center float64, text string) float64 {
+		return center - textWidth(text, fontRegular, bapSize)/2
+	}
+	writePair := func(left, right string) {
+		y := r.nextLine(bapLeading)
+		r.doc.text(centerAt(leftCenter, left), y, fontRegular, bapSize, left, 0)
+		r.doc.text(centerAt(rightCenter, right), y, fontRegular, bapSize, right, 0)
+	}
+	writePair("Yang membuat pernyataan,", "Yang menyusun,")
+	writePair("Pelapor", "Penyusun Berita Acara")
+	r.y += signatureGap
+	leftNameLines := wrap(d.ReporterName, fontRegular, bapSize, columnWidth)
+	rightNameLines := wrap(d.Author, fontRegular, bapSize, columnWidth)
+	for i := 0; i < sideNames; i++ {
+		y := r.nextLine(bapLeading)
+		if i < len(leftNameLines) {
+			line := leftNameLines[i]
+			r.underlinedName(centerAt(leftCenter, line), y, line)
+		}
+		if i < len(rightNameLines) {
+			line := rightNameLines[i]
+			r.underlinedName(centerAt(rightCenter, line), y, line)
+		}
+	}
+	r.y += signatureRowGap
+
+	// Baris baru di tengah: Mengetahui, Ketua Satuan Tugas PPKPT.
+	centerX := (bapLeft + bapRight) / 2
+	centeredRole := func(text string) {
+		y := r.nextLine(bapLeading)
+		w := textWidth(text, fontRegular, bapSize)
+		r.doc.text(centerX-w/2, y, fontRegular, bapSize, text, 0)
+	}
+	centeredRole("Mengetahui,")
+	centeredRole("Ketua Satuan Tugas PPKPT")
+	r.y += signatureGap
+	for _, line := range wrap(d.AcknowledgedBy, fontRegular, bapSize, contentWidth) {
+		y := r.nextLine(bapLeading)
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		w := textWidth(line, fontRegular, bapSize)
+		r.underlinedName(centerX-w/2, y, line)
+	}
 
 	return r.doc.bytes()
+}
+
+// underlinedName menulis nama penanda tangan beserta garis bawahnya pada
+// baseline y. Nama kosong tidak digambar.
+func (r *renderer) underlinedName(x, y float64, name string) {
+	if strings.TrimSpace(name) == "" {
+		return
+	}
+	r.doc.text(x, y, fontRegular, bapSize, name, 0)
+	w := textWidth(name, fontRegular, bapSize)
+	r.doc.line(x, y+1.6, x+w, y+1.6, 0.7)
 }
 
 // heading menulis judul bagian bernomor; judul tidak boleh sendirian di

@@ -10,7 +10,6 @@ import (
 
 const (
 	maxLetterMembers      = 10
-	maxLetterNumberRunes  = 100
 	maxLetterPersonRunes  = 100
 	maxLetterNIPRunes     = 30
 	letterFieldPrefix     = "letter."
@@ -20,9 +19,11 @@ const (
 
 // LetterInput adalah isi surat tugas yang diisi admin pada form penugasan.
 //
-// Nomor laporan, nama petugas, dan kota diambil dari data sistem; admin hanya
-// mengisi data yang tidak tersimpan di sistem (nomor & tanggal surat, Ketua
-// Satgas penanda tangan, anggota tim tambahan, serta NIP).
+// Nomor laporan, nomor surat, nama petugas, dan kota diambil dari data sistem;
+// admin hanya mengisi data yang tidak tersimpan di sistem (tanggal surat, Ketua
+// Satgas penanda tangan, anggota tim tambahan, serta NIP). Nomor surat
+// diterbitkan sistem saat simpan; field LetterNumber dipertahankan hanya agar
+// klien lama yang masih mengirimnya tidak ditolak.
 type LetterInput struct {
 	LetterNumber string              `json:"letter_number"`
 	LetterDate   string              `json:"letter_date"`
@@ -40,7 +41,6 @@ type LetterMemberInput struct {
 
 // validLetter adalah LetterInput yang sudah dirapikan dan divalidasi.
 type validLetter struct {
-	number    string
 	date      time.Time
 	chairName string
 	chairNIP  string
@@ -53,12 +53,10 @@ type validLetter struct {
 // selalu dicantumkan pada baris pertama tabel.
 func validateLetter(in LetterInput, leadID int64, fields map[string]string) validLetter {
 	out := validLetter{
-		number:    strings.TrimSpace(in.LetterNumber),
 		chairName: collapseSpaces(in.ChairName),
 		chairNIP:  strings.TrimSpace(in.ChairNIP),
 	}
 
-	checkText(out.number, "letter_number", "Nomor surat", maxLetterNumberRunes, true, fields)
 	checkText(out.chairName, "chair_name", "Nama Ketua Satgas", maxLetterPersonRunes, true, fields)
 	checkText(out.chairNIP, "chair_nip", "NIP Ketua Satgas", maxLetterNIPRunes, true, fields)
 
