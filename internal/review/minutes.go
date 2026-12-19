@@ -259,23 +259,49 @@ func (s *Service) requireMinutesWriter(ctx context.Context, actor Actor, reportI
 	return access, nil
 }
 
-// normalize merapikan spasi dan memvalidasi panjang setiap isian.
+// normalize merapikan spasi dan memvalidasi kelengkapan serta panjang
+// setiap isian. Seluruh isian yang tampil di form wajib terisi; satu-satunya
+// yang kondisional adalah "Pihak yang dihubungi" (wajib bila sudah melapor
+// ke pihak lain).
 func (in MinutesInput) normalize() (MinutesInput, error) {
+	const required = "Wajib diisi."
 	fields := make(map[string]string)
+	check := func(field string, value string, maxRunes int, multiline bool) {
+		checkMinutesText(fields, field, value, maxRunes, multiline)
+	}
 	short := func(field string, value *string) {
 		*value = strings.TrimSpace(*value)
-		checkMinutesText(fields, field, *value, maxMinutesShortRunes, false)
+		if *value == "" {
+			fields[field] = required
+			return
+		}
+		check(field, *value, maxMinutesShortRunes, false)
 	}
 	long := func(field string, value *string) {
 		*value = strings.TrimSpace(strings.ReplaceAll(*value, "\r\n", "\n"))
-		checkMinutesText(fields, field, *value, maxMinutesLongRunes, true)
+		if *value == "" {
+			fields[field] = required
+			return
+		}
+		check(field, *value, maxMinutesLongRunes, true)
 	}
-	person := func(prefix string, p *MinutesPerson) {
+	// optionalShort untuk isian yang tidak dirender di form (hubungan terlapor).
+	optionalShort := func(field string, value *string) {
+		*value = strings.TrimSpace(*value)
+		if *value != "" {
+			check(field, *value, maxMinutesShortRunes, false)
+		}
+	}
+	person := func(prefix string, p *MinutesPerson, requireRelation bool) {
 		short(prefix+".name", &p.Name)
 		short(prefix+".gender", &p.Gender)
 		short(prefix+".id_number", &p.IDNumber)
 		short(prefix+".unit", &p.Unit)
-		short(prefix+".relation", &p.Relation)
+		if requireRelation {
+			short(prefix+".relation", &p.Relation)
+		} else {
+			optionalShort(prefix+".relation", &p.Relation)
+		}
 		short(prefix+".campus", &p.Campus)
 		short(prefix+".phone", &p.Phone)
 		short(prefix+".birth", &p.Birth)
@@ -283,20 +309,25 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 
 	short("number", &in.Number)
 	short("subject", &in.Subject)
-	person("reporter", &in.Reporter)
-	if len(in.Accused) > maxMinutesPeople {
+	person("reporter", &in.Reporter, true)
+	if len(in.Accused) == 0 {
+		fields["accused"] = "Minimal satu terlapor."
+	} else if len(in.Accused) > maxMinutesPeople {
 		fields["accused"] = fmt.Sprintf("Maksimal %d terlapor.", maxMinutesPeople)
 	}
-	if len(in.Victims) > maxMinutesPeople {
+	if len(in.Victims) == 0 {
+		fields["victims"] = "Minimal satu korban."
+	} else if len(in.Victims) > maxMinutesPeople {
 		fields["victims"] = fmt.Sprintf("Maksimal %d korban.", maxMinutesPeople)
 	}
 	in.Accused = append([]MinutesPerson(nil), in.Accused...)
 	for i := range in.Accused {
-		person(fmt.Sprintf("accused.%d", i), &in.Accused[i])
+		// Hubungan dengan korban tidak dirender pada identitas terlapor.
+		person(fmt.Sprintf("accused.%d", i), &in.Accused[i], false)
 	}
 	in.Victims = append([]MinutesPerson(nil), in.Victims...)
 	for i := range in.Victims {
-		person(fmt.Sprintf("victims.%d", i), &in.Victims[i])
+		person(fmt.Sprintf("victims.%d", i), &in.Victims[i], true)
 	}
 
 	// Tanggal, lokasi, dan waktu boleh beberapa baris (satu per kejadian).
@@ -304,23 +335,27 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 	long("incident_location", &in.IncidentLocation)
 	long("incident_time", &in.IncidentTime)
 	short("violence_types", &in.ViolenceTypes)
-	if len(in.Chronology) > maxMinutesChronology {
+	if len(in.Chronology) == 0 {
+		fields["chronology"] = "Minimal satu baris kronologi."
+	} else if len(in.Chronology) > maxMinutesChronology {
 		fields["chronology"] = fmt.Sprintf("Maksimal %d baris kronologi.", maxMinutesChronology)
 	}
 	rows := make([]MinutesChronology, 0, len(in.Chronology))
 	for i, row := range in.Chronology {
 		short(fmt.Sprintf("chronology.%d.time", i), &row.Time)
 		long(fmt.Sprintf("chronology.%d.description", i), &row.Description)
-		if row.Time == "" && row.Description == "" {
-			continue // baris kosong diabaikan
-		}
 		rows = append(rows, row)
 	}
 	in.Chronology = rows
 
 	long("evidence_types", &in.EvidenceTypes)
 	long("evidence_note", &in.EvidenceNote)
-	short("reported_to", &in.ReportedTo)
+	in.ReportedTo = strings.TrimSpace(in.ReportedTo)
+	if in.ReportedElsewhere && in.ReportedTo == "" {
+		fields["reported_to"] = "Wajib diisi bila sudah melapor ke pihak lain."
+	} else {
+		check("reported_to", in.ReportedTo, maxMinutesShortRunes, false)
+	}
 	long("efforts", &in.Efforts)
 	long("expectation", &in.Expectation)
 	short("reporter_name", &in.ReporterName)
@@ -329,7 +364,7 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 	short("acknowledged_by", &in.AcknowledgedBy)
 
 	if len(fields) > 0 {
-		appErr := httpx.ErrValidation("Isi berita acara belum valid.")
+		appErr := httpx.ErrValidation("Isi berita acara belum lengkap atau tidak valid.")
 		appErr.Fields = fields
 		return MinutesInput{}, appErr
 	}
