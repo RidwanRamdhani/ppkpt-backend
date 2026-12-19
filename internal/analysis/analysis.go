@@ -8,6 +8,7 @@ import (
 
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/audit"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/auth"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/master"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,19 @@ type LegalBasisView struct {
 	RegulationTitle      string     `json:"regulation_title"`
 	VersionID            string     `json:"version_id"`
 	ReviewStatus         string     `json:"review_status"`
+}
+
+// ViolationBasisView adalah satu unsur pelanggaran terpilih beserta dasar
+// hukumnya. Sejak R25 satu analisis dapat memuat lebih dari satu unsur.
+type ViolationBasisView struct {
+	ID               string     `json:"id"`
+	Label            string     `json:"label"`
+	Clause           ClauseView `json:"clause"`
+	RegulationID     string     `json:"regulation_id"`
+	RegulationNumber string     `json:"regulation_number"`
+	RegulationTitle  string     `json:"regulation_title"`
+	VersionID        string     `json:"version_id"`
+	ReviewStatus     string     `json:"review_status"`
 }
 
 // FactorView adalah faktor terpilih beserta bukti dan pasalnya.
@@ -66,17 +80,21 @@ type FollowupView struct {
 
 // AnalysisView adalah hasil analisis satu terlapor.
 type AnalysisView struct {
-	ID                   int64           `json:"id"`
-	PartyID              int64           `json:"party_id"`
-	PartyName            string          `json:"party_name"`
-	PartyCategory        string          `json:"party_category"`
-	Outcome              string          `json:"outcome"`
-	Track                string          `json:"track"`
-	ViolationID          string          `json:"violation_id,omitempty"`
-	ViolationLabel       string          `json:"violation_label,omitempty"`
-	EthicsViolationID    string          `json:"ethics_violation_id,omitempty"`
-	EthicsViolationLabel string          `json:"ethics_violation_label,omitempty"`
-	SanctionID           string          `json:"sanction_id,omitempty"`
+	ID                   int64                `json:"id"`
+	PartyID              int64                `json:"party_id"`
+	PartyName            string               `json:"party_name"`
+	PartyCategory        string               `json:"party_category"`
+	Outcome              string               `json:"outcome"`
+	Track                string               `json:"track"`
+	ViolationID          string               `json:"violation_id,omitempty"`
+	ViolationLabel       string               `json:"violation_label,omitempty"`
+	ViolationIDs         []string             `json:"violation_ids"`
+	Violations           []ViolationBasisView `json:"violations"`
+	EthicsViolationID    string               `json:"ethics_violation_id,omitempty"`
+	EthicsViolationLabel string               `json:"ethics_violation_label,omitempty"`
+	EthicsViolationIDs   []string             `json:"ethics_violation_ids"`
+	EthicsViolations     []ViolationBasisView `json:"ethics_violations"`
+	SanctionID           string               `json:"sanction_id,omitempty"`
 	Sanction             *SanctionView   `json:"sanction,omitempty"`
 	SanctionIDs          []string        `json:"sanction_ids"`
 	Sanctions            []SanctionView  `json:"sanctions"`
@@ -189,6 +207,32 @@ ORDER BY ca.party_id, ca.id`
 const analysisByIDSQL = analysesBaseSQL + `
 WHERE ca.id = $1 AND ca.report_id = $2`
 
+const analysisViolationsSQL = `
+SELECT v.id, COALESCE(v.label, ''),
+       COALESCE(c.id, ''), COALESCE(c.locator, ''), COALESCE(c.summary, ''), COALESCE(c.kind, ''),
+       COALESCE(r.id, ''), COALESCE(r.number, ''), COALESCE(r.title, ''),
+       COALESCE(ver.id, ''), COALESCE(ver.review_status, '')
+FROM case_analysis_violations av
+JOIN ppkpt_master.violations v ON v.id = av.violation_id
+JOIN ppkpt_master.clauses c ON c.id = v.clause_id
+JOIN ppkpt_master.versions ver ON ver.id = c.version_id
+JOIN ppkpt_master.regulations r ON r.id = ver.regulation_id
+WHERE av.analysis_id = $1
+ORDER BY v.id`
+
+const analysisEthicsViolationsSQL = `
+SELECT e.id, COALESCE(e.label, ''),
+       COALESCE(c.id, ''), COALESCE(c.locator, ''), COALESCE(c.summary, ''), COALESCE(c.kind, ''),
+       COALESCE(r.id, ''), COALESCE(r.number, ''), COALESCE(r.title, ''),
+       COALESCE(ver.id, ''), COALESCE(ver.review_status, '')
+FROM case_analysis_ethics_violations aev
+JOIN ppkpt_master.ethics_violations e ON e.id = aev.ethics_violation_id
+JOIN ppkpt_master.clauses c ON c.id = e.clause_id
+JOIN ppkpt_master.versions ver ON ver.id = c.version_id
+JOIN ppkpt_master.regulations r ON r.id = ver.regulation_id
+WHERE aev.analysis_id = $1
+ORDER BY e.id`
+
 const analysisFactorsSQL = `
 SELECT f.id, COALESCE(f.kind, ''), COALESCE(f.label, ''), COALESCE(f.evidence_required, FALSE),
        COALESCE(c.id, ''), COALESCE(c.locator, ''), COALESCE(c.summary, ''), COALESCE(c.kind, ''),
@@ -250,8 +294,12 @@ func (r analysisRow) baseView() AnalysisView {
 		Track:                r.track,
 		ViolationID:          r.violationID,
 		ViolationLabel:       r.violationLabel,
+		ViolationIDs:         []string{},
+		Violations:           []ViolationBasisView{},
 		EthicsViolationID:    r.ethicsID,
 		EthicsViolationLabel: r.ethicsLabel,
+		EthicsViolationIDs:   []string{},
+		EthicsViolations:     []ViolationBasisView{},
 		SanctionID:           r.sanctionID,
 		SanctionIDs:          []string{},
 		Sanctions:            []SanctionView{},
@@ -353,8 +401,86 @@ func loadAnalysisByID(ctx context.Context, q db.DBTX, reportID, analysisID int64
 	return loadAnalysisDetails(ctx, q, r)
 }
 
+func loadViolationBases(ctx context.Context, q db.DBTX, query string, analysisID int64) ([]ViolationBasisView, error) {
+	rows, err := q.Query(ctx, query, analysisID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]ViolationBasisView, 0, 4)
+	for rows.Next() {
+		var item ViolationBasisView
+		if err := rows.Scan(
+			&item.ID, &item.Label,
+			&item.Clause.ID, &item.Clause.Locator, &item.Clause.Summary, &item.Clause.Kind,
+			&item.RegulationID, &item.RegulationNumber, &item.RegulationTitle,
+			&item.VersionID, &item.ReviewStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 func loadAnalysisDetails(ctx context.Context, q db.DBTX, r analysisRow) (AnalysisView, error) {
 	view := r.baseView()
+
+	violations, err := loadViolationBases(ctx, q, analysisViolationsSQL, r.id)
+	if err != nil {
+		return AnalysisView{}, fmt.Errorf("analysis: baca unsur pelanggaran: %w", err)
+	}
+	view.Violations = violations
+	view.ViolationIDs = make([]string, 0, len(violations))
+	for _, violation := range violations {
+		view.ViolationIDs = append(view.ViolationIDs, violation.ID)
+	}
+	if len(violations) > 0 {
+		first := violations[0]
+		view.ViolationID = first.ID
+		view.ViolationLabel = first.Label
+		view.LegalBasis = &LegalBasisView{
+			ViolationID:      first.ID,
+			ViolationLabel:   first.Label,
+			Clause:           first.Clause,
+			RegulationID:     first.RegulationID,
+			RegulationNumber: first.RegulationNumber,
+			RegulationTitle:  first.RegulationTitle,
+			VersionID:        first.VersionID,
+			ReviewStatus:     first.ReviewStatus,
+		}
+	}
+
+	ethicsViolations, err := loadViolationBases(ctx, q, analysisEthicsViolationsSQL, r.id)
+	if err != nil {
+		return AnalysisView{}, fmt.Errorf("analysis: baca unsur pelanggaran kode etik: %w", err)
+	}
+	view.EthicsViolations = ethicsViolations
+	view.EthicsViolationIDs = make([]string, 0, len(ethicsViolations))
+	for _, violation := range ethicsViolations {
+		view.EthicsViolationIDs = append(view.EthicsViolationIDs, violation.ID)
+	}
+	if len(ethicsViolations) > 0 {
+		first := ethicsViolations[0]
+		view.EthicsViolationID = first.ID
+		view.EthicsViolationLabel = first.Label
+		view.LegalBasis = &LegalBasisView{
+			EthicsViolationID:    first.ID,
+			EthicsViolationLabel: first.Label,
+			Clause:               first.Clause,
+			RegulationID:         first.RegulationID,
+			RegulationNumber:     first.RegulationNumber,
+			RegulationTitle:      first.RegulationTitle,
+			VersionID:            first.VersionID,
+			ReviewStatus:         first.ReviewStatus,
+		}
+	}
+	if view.ReviewStatus == "" && view.LegalBasis != nil {
+		view.ReviewStatus = view.LegalBasis.ReviewStatus
+	}
 
 	factorRows, err := q.Query(ctx, analysisFactorsSQL, r.id)
 	if err != nil {
@@ -499,6 +625,16 @@ func (s *Service) SaveAnalysis(
 		if len(input.SanctionIDs) > 0 {
 			primarySanctionID = input.SanctionIDs[0]
 		}
+		// Kolom tunggal lama diisi unsur pertama untuk kompatibilitas; daftar
+		// lengkap disimpan di pivot case_analysis_(ethics_)violations (R25).
+		primaryViolationID := ""
+		if len(input.ViolationIDs) > 0 {
+			primaryViolationID = input.ViolationIDs[0]
+		}
+		primaryEthicsID := ""
+		if len(input.EthicsViolationIDs) > 0 {
+			primaryEthicsID = input.EthicsViolationIDs[0]
+		}
 
 		var analysisID int64
 		if err := tx.QueryRow(ctx, `
@@ -517,10 +653,39 @@ func (s *Service) SaveAnalysis(
 				updated_at = now()
 			RETURNING id`,
 			reportID, input.PartyID, input.Outcome, input.Track,
-			input.ViolationID, input.EthicsViolationID, primarySanctionID,
+			primaryViolationID, primaryEthicsID, primarySanctionID,
 			nullIfEmpty(input.DeliberationNote), masterVersionID, actor.UserID,
 		).Scan(&analysisID); err != nil {
 			return fmt.Errorf("analysis: simpan analisis: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM case_analysis_violations WHERE analysis_id = $1`, analysisID,
+		); err != nil {
+			return fmt.Errorf("analysis: ganti unsur pelanggaran: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM case_analysis_ethics_violations WHERE analysis_id = $1`, analysisID,
+		); err != nil {
+			return fmt.Errorf("analysis: ganti unsur pelanggaran kode etik: %w", err)
+		}
+		for _, violationID := range input.ViolationIDs {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO case_analysis_violations (analysis_id, violation_id)
+				VALUES ($1, $2)`,
+				analysisID, violationID,
+			); err != nil {
+				return fmt.Errorf("analysis: simpan unsur pelanggaran: %w", err)
+			}
+		}
+		for _, ethicsID := range input.EthicsViolationIDs {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO case_analysis_ethics_violations (analysis_id, ethics_violation_id)
+				VALUES ($1, $2)`,
+				analysisID, ethicsID,
+			); err != nil {
+				return fmt.Errorf("analysis: simpan unsur pelanggaran kode etik: %w", err)
+			}
 		}
 
 		if _, err := tx.Exec(ctx,
@@ -576,11 +741,13 @@ func (s *Service) SaveAnalysis(
 			EntityID:  &reportID,
 			IP:        ip,
 			Detail: map[string]any{
-				"party_id":     input.PartyID,
-				"outcome":      input.Outcome,
-				"track":        input.Track,
-				"sanction_id":  primarySanctionID,
-				"sanction_ids": input.SanctionIDs,
+				"party_id":             input.PartyID,
+				"outcome":              input.Outcome,
+				"track":                input.Track,
+				"violation_ids":        input.ViolationIDs,
+				"ethics_violation_ids": input.EthicsViolationIDs,
+				"sanction_id":          primarySanctionID,
+				"sanction_ids":         input.SanctionIDs,
 			},
 		}); err != nil {
 			return err
@@ -599,37 +766,47 @@ func (s *Service) SaveAnalysis(
 	return view, nil
 }
 
+// validateTrackMaster memastikan seluruh unsur pelanggaran terpilih ada di
+// master dan berasal dari versi regulasi yang sama; mengembalikan versi
+// snapshot analisis.
 func validateTrackMaster(ctx context.Context, q db.DBTX, input AnalysisInput) (string, error) {
-	if input.Track == TrackPPKPT {
-		var versionID string
-		err := q.QueryRow(ctx, `
+	ids := input.ViolationIDs
+	field := "violation_ids"
+	query := `
+		SELECT ver.id
+		FROM ppkpt_master.violations v
+		JOIN ppkpt_master.clauses c ON c.id = v.clause_id
+		JOIN ppkpt_master.versions ver ON ver.id = c.version_id
+		WHERE v.id = $1`
+	notFoundMsg := "Unsur pelanggaran PPKPT tidak dikenal."
+	if input.Track == TrackKodeEtik {
+		ids = input.EthicsViolationIDs
+		field = "ethics_violation_ids"
+		query = `
 			SELECT ver.id
-			FROM ppkpt_master.violations v
-			JOIN ppkpt_master.clauses c ON c.id = v.clause_id
+			FROM ppkpt_master.ethics_violations e
+			JOIN ppkpt_master.clauses c ON c.id = e.clause_id
 			JOIN ppkpt_master.versions ver ON ver.id = c.version_id
-			WHERE v.id = $1`, input.ViolationID,
-		).Scan(&versionID)
+			WHERE e.id = $1`
+		notFoundMsg = "Unsur pelanggaran Kode Etik tidak dikenal."
+	}
+	var versionID string
+	for i, id := range ids {
+		var itemVersion string
+		err := q.QueryRow(ctx, query, id).Scan(&itemVersion)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", fieldValidation("violation_id", "Unsur pelanggaran PPKPT tidak dikenal.")
+			return "", fieldValidation(fmt.Sprintf("%s[%d]", field, i), notFoundMsg)
 		}
 		if err != nil {
 			return "", fmt.Errorf("analysis: baca master pelanggaran: %w", err)
 		}
-		return versionID, nil
-	}
-	var versionID string
-	err := q.QueryRow(ctx, `
-		SELECT ver.id
-		FROM ppkpt_master.ethics_violations e
-		JOIN ppkpt_master.clauses c ON c.id = e.clause_id
-		JOIN ppkpt_master.versions ver ON ver.id = c.version_id
-		WHERE e.id = $1`, input.EthicsViolationID,
-	).Scan(&versionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", fieldValidation("ethics_violation_id", "Unsur pelanggaran Kode Etik tidak dikenal.")
-	}
-	if err != nil {
-		return "", fmt.Errorf("analysis: baca master etik: %w", err)
+		if versionID == "" {
+			versionID = itemVersion
+			continue
+		}
+		if versionID != itemVersion {
+			return "", fieldValidation("master_version_id", "Seluruh unsur pelanggaran harus berasal dari versi regulasi yang sama.")
+		}
 	}
 	return versionID, nil
 }
@@ -706,6 +883,12 @@ func validateFollowups(ctx context.Context, q db.DBTX, outcome string, followupI
 		}
 		if followupOutcome != outcome {
 			return fieldValidation(fmt.Sprintf("followup_ids[%d]", i), "Tindak lanjut tidak sesuai outcome analisis.")
+		}
+		// Revisi R24: analisis per terlapor hanya memuat followup yang melekat
+		// pada terlapor (R04 untuk terbukti; R01–R03 untuk tidak terbukti).
+		// R05–R08 adalah tindak lanjut tingkat kasus di kesimpulan.
+		if !master.IsTerlaporFollowup(outcome, followupID) {
+			return fieldValidation(fmt.Sprintf("followup_ids[%d]", i), "Tindak lanjut ini dicatat pada kesimpulan tingkat kasus, bukan analisis per terlapor.")
 		}
 	}
 	return nil

@@ -36,32 +36,36 @@ type FactorRequest struct {
 }
 
 // AnalysisRequest adalah body PUT /api/cases/{id}/analyses.
+// Sejak R25 unsur pelanggaran dikirim sebagai array (violation_ids /
+// ethics_violation_ids); field tunggal lama tetap diterima sebagai satu item.
 type AnalysisRequest struct {
-	PartyID           int64           `json:"party_id"`
-	Outcome           string          `json:"outcome"`
-	Track             string          `json:"track"`
-	ViolationID       string          `json:"violation_id"`
-	EthicsViolationID string          `json:"ethics_violation_id"`
-	SanctionID        string          `json:"sanction_id"`
-	SanctionIDs       []string        `json:"sanction_ids"`
-	DeliberationNote  string          `json:"deliberation_note"`
-	MasterVersionID   string          `json:"master_version_id"`
-	Factors           []FactorRequest `json:"factors"`
-	FollowupIDs       []string        `json:"followup_ids"`
+	PartyID            int64           `json:"party_id"`
+	Outcome            string          `json:"outcome"`
+	Track              string          `json:"track"`
+	ViolationID        string          `json:"violation_id"`
+	ViolationIDs       []string        `json:"violation_ids"`
+	EthicsViolationID  string          `json:"ethics_violation_id"`
+	EthicsViolationIDs []string        `json:"ethics_violation_ids"`
+	SanctionID         string          `json:"sanction_id"`
+	SanctionIDs        []string        `json:"sanction_ids"`
+	DeliberationNote   string          `json:"deliberation_note"`
+	MasterVersionID    string          `json:"master_version_id"`
+	Factors            []FactorRequest `json:"factors"`
+	FollowupIDs        []string        `json:"followup_ids"`
 }
 
 // AnalysisInput adalah analisis yang sudah divalidasi secara struktural.
 type AnalysisInput struct {
-	PartyID           int64
-	Outcome           string
-	Track             string
-	ViolationID       string
-	EthicsViolationID string
-	SanctionIDs       []string
-	DeliberationNote  string
-	MasterVersionID   string
-	Factors           []FactorRequest
-	FollowupIDs       []string
+	PartyID            int64
+	Outcome            string
+	Track              string
+	ViolationIDs       []string
+	EthicsViolationIDs []string
+	SanctionIDs        []string
+	DeliberationNote   string
+	MasterVersionID    string
+	Factors            []FactorRequest
+	FollowupIDs        []string
 }
 
 // Validate menormalkan dan memeriksa aturan struktural analisis. Validasi
@@ -83,22 +87,24 @@ func (r AnalysisRequest) Validate() (AnalysisInput, *httpx.AppError) {
 		fields["track"] = "Nilai harus PPKPT atau KODE_ETIK."
 	}
 
-	violationID := trimText(r.ViolationID)
-	ethicsID := trimText(r.EthicsViolationID)
+	violationIDs := mergeMasterIDs(fields, trimText(r.ViolationID), r.ViolationIDs,
+		"violation_ids", "Kode unsur pelanggaran PPKPT", "Unsur pelanggaran PPKPT tidak boleh duplikat.")
+	ethicsIDs := mergeMasterIDs(fields, trimText(r.EthicsViolationID), r.EthicsViolationIDs,
+		"ethics_violation_ids", "Kode unsur pelanggaran Kode Etik", "Unsur pelanggaran Kode Etik tidak boleh duplikat.")
 	switch track {
 	case TrackPPKPT:
-		if violationID == "" {
-			fields["violation_id"] = "Unsur pelanggaran PPKPT wajib dipilih."
+		if len(violationIDs) == 0 {
+			fields["violation_ids"] = "Pilih minimal satu unsur pelanggaran PPKPT."
 		}
-		if ethicsID != "" {
-			fields["ethics_violation_id"] = "Jalur PPKPT tidak boleh memakai unsur Kode Etik."
+		if len(ethicsIDs) != 0 {
+			fields["ethics_violation_ids"] = "Jalur PPKPT tidak boleh memakai unsur Kode Etik."
 		}
 	case TrackKodeEtik:
-		if ethicsID == "" {
-			fields["ethics_violation_id"] = "Unsur pelanggaran Kode Etik wajib dipilih."
+		if len(ethicsIDs) == 0 {
+			fields["ethics_violation_ids"] = "Pilih minimal satu unsur pelanggaran Kode Etik."
 		}
-		if violationID != "" {
-			fields["violation_id"] = "Jalur Kode Etik tidak boleh memakai unsur PPKPT."
+		if len(violationIDs) != 0 {
+			fields["violation_ids"] = "Jalur Kode Etik tidak boleh memakai unsur PPKPT."
 		}
 	}
 
@@ -169,17 +175,45 @@ func (r AnalysisRequest) Validate() (AnalysisInput, *httpx.AppError) {
 		return AnalysisInput{}, appErr
 	}
 	return AnalysisInput{
-		PartyID:           r.PartyID,
-		Outcome:           outcome,
-		Track:             track,
-		ViolationID:       violationID,
-		EthicsViolationID: ethicsID,
-		SanctionIDs:       sanctionIDs,
-		DeliberationNote:  deliberation,
-		MasterVersionID:   trimText(r.MasterVersionID),
-		Factors:           factors,
-		FollowupIDs:       followups,
+		PartyID:            r.PartyID,
+		Outcome:            outcome,
+		Track:              track,
+		ViolationIDs:       violationIDs,
+		EthicsViolationIDs: ethicsIDs,
+		SanctionIDs:        sanctionIDs,
+		DeliberationNote:   deliberation,
+		MasterVersionID:    trimText(r.MasterVersionID),
+		Factors:            factors,
+		FollowupIDs:        followups,
 	}, nil
+}
+
+// mergeMasterIDs menggabungkan field tunggal lama (mis. violation_id) dengan
+// array baru (mis. violation_ids) sebagai satu daftar unik. Field tunggal
+// ditempatkan pertama agar kompatibel dengan perilaku sebelum R25.
+func mergeMasterIDs(fields map[string]string, single string, rawIDs []string, field, itemLabel, duplicateMsg string) []string {
+	ids := make([]string, 0, len(rawIDs)+1)
+	seen := make(map[string]struct{}, len(rawIDs)+1)
+	add := func(id string) {
+		if _, duplicate := seen[id]; duplicate {
+			fields[field] = duplicateMsg
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if single != "" {
+		add(single)
+	}
+	for i, raw := range rawIDs {
+		id := trimText(raw)
+		if id == "" {
+			fields[fmt.Sprintf("%s[%d]", field, i)] = itemLabel + " wajib diisi."
+			continue
+		}
+		add(id)
+	}
+	return ids
 }
 
 func maxRunesField(fields map[string]string, field, value string, limit int) {

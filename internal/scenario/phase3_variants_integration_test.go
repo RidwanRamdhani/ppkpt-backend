@@ -103,8 +103,9 @@ func (e *variantEnv) report(suffix string) (int64, int64) {
 }
 
 // TestIntegrasiVarianTidakTerbuktiTidakAdaSanksiPPKPT membuktikan jalur (a):
-// terlapor TIDAK_TERBUKTI tidak menampilkan sanksi PPKPT dan rekomendasi
-// memakai master R01-R03.
+// terlapor TIDAK_TERBUKTI tidak menampilkan sanksi PPKPT, rekomendasi
+// pemulihan terlapor (master R01-R03) dicatat pada analisis per terlapor, dan
+// kesimpulan tingkat kasus tidak memiliki followup (R24).
 func TestIntegrasiVarianTidakTerbuktiTidakAdaSanksiPPKPT(t *testing.T) {
 	e := newVariantEnv(t, "a")
 	ctx := context.Background()
@@ -129,14 +130,15 @@ func TestIntegrasiVarianTidakTerbuktiTidakAdaSanksiPPKPT(t *testing.T) {
 
 	decisionSvc := decision.NewService(e.pool, e.evSvc, e.auditor, nil, e.logger)
 	satgasActor := decision.Actor{UserID: e.satgas, Role: auth.RoleSatgas}
-	if _, err := decisionSvc.SaveConclusion(ctx, satgasActor, reportID, decision.ConclusionRequest{
-		Result:  "TIDAK_TERBUKTI",
+	conclusion, err := decisionSvc.SaveConclusion(ctx, satgasActor, reportID, decision.ConclusionRequest{
 		Summary: "Tidak cukup bukti.",
-		Recommendations: []decision.RecommendationRequest{
-			{FollowupID: "R01"}, {FollowupID: "R02"}, {FollowupID: "R03"},
-		},
-	}, scenarioIP); err != nil {
+	}, scenarioIP)
+	if err != nil {
 		t.Fatalf("SaveConclusion: %v", err)
+	}
+	// R26: hasil kesimpulan diturunkan dari agregat analisis (semua TIDAK_TERBUKTI).
+	if conclusion.Result != "TIDAK_TERBUKTI" {
+		t.Fatalf("result = %q, ingin TIDAK_TERBUKTI", conclusion.Result)
 	}
 	if _, err := decisionSvc.SubmitConclusion(ctx, satgasActor, reportID, scenarioIP); err != nil {
 		t.Fatalf("SubmitConclusion: %v", err)
@@ -149,13 +151,18 @@ func TestIntegrasiVarianTidakTerbuktiTidakAdaSanksiPPKPT(t *testing.T) {
 	if len(view.Analyses) != 1 || view.Analyses[0].Outcome != "TIDAK_TERBUKTI" || view.Analyses[0].Sanction != nil {
 		t.Fatalf("analisis proyeksi pejabat = %+v", view.Analyses)
 	}
-	if len(view.Conclusion.Recommendations) != 3 {
-		t.Fatalf("rekomendasi = %+v", view.Conclusion.Recommendations)
+	// R24: pemulihan terlapor R01–R03 ada di analisis per terlapor; kesimpulan
+	// tingkat kasus tidak memuat followup untuk TIDAK_TERBUKTI.
+	if len(view.Analyses[0].Followups) != 3 {
+		t.Fatalf("followup analisis per terlapor = %+v", view.Analyses[0].Followups)
 	}
-	for _, rec := range view.Conclusion.Recommendations {
-		if rec.Category != "" || rec.Severity != "" || rec.Label == "" {
-			t.Errorf("rekomendasi master tidak lengkap: %+v", rec)
+	for _, followup := range view.Analyses[0].Followups {
+		if followup.Label == "" || followup.Outcome != "TIDAK_TERBUKTI" {
+			t.Errorf("followup master analisis tidak lengkap: %+v", followup)
 		}
+	}
+	if len(view.Conclusion.Recommendations) != 0 {
+		t.Fatalf("rekomendasi tingkat kasus tidak terbukti seharusnya kosong: %+v", view.Conclusion.Recommendations)
 	}
 
 	pejabatActor := decision.Actor{UserID: e.pejabat, Role: auth.RolePejabat}
@@ -228,12 +235,15 @@ func TestIntegrasiVarianKodeEtikTerpisah(t *testing.T) {
 
 	decisionSvc := decision.NewService(e.pool, e.evSvc, e.auditor, nil, e.logger)
 	satgasActor := decision.Actor{UserID: e.satgas, Role: auth.RoleSatgas}
-	if _, err := decisionSvc.SaveConclusion(ctx, satgasActor, reportID, decision.ConclusionRequest{
-		Result:          "TERBUKTI",
+	conclusion, err := decisionSvc.SaveConclusion(ctx, satgasActor, reportID, decision.ConclusionRequest{
 		Summary:         "Pelanggaran kode etik terbukti.",
-		Recommendations: []decision.RecommendationRequest{{FollowupID: "R04"}},
-	}, scenarioIP); err != nil {
+		Recommendations: []decision.RecommendationRequest{{FollowupID: "R05"}},
+	}, scenarioIP)
+	if err != nil {
 		t.Fatalf("SaveConclusion etik: %v", err)
+	}
+	if conclusion.Result != "TERBUKTI" {
+		t.Fatalf("result = %q, ingin TERBUKTI", conclusion.Result)
 	}
 	if _, err := decisionSvc.SubmitConclusion(ctx, satgasActor, reportID, scenarioIP); err != nil {
 		t.Fatalf("SubmitConclusion etik: %v", err)

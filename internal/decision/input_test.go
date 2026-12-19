@@ -16,7 +16,6 @@ func fixedNow() time.Time {
 
 func validConclusion() ConclusionRequest {
 	return ConclusionRequest{
-		Result:  "TERBUKTI",
 		Summary: "Perbuatan terbukti berdasarkan keterangan saksi dan BAI.",
 		Recommendations: []RecommendationRequest{
 			{Category: "ADMINISTRATIF", Severity: "SEDANG", Description: "Teguran tertulis"},
@@ -25,12 +24,12 @@ func validConclusion() ConclusionRequest {
 }
 
 func TestConclusionValidate(t *testing.T) {
-	t.Run("valid terbukti dengan rekomendasi", func(t *testing.T) {
+	t.Run("valid dengan rekomendasi", func(t *testing.T) {
 		got, appErr := validConclusion().Validate()
 		if appErr != nil {
 			t.Fatalf("tidak ingin error: %+v", appErr)
 		}
-		if got.Result != "TERBUKTI" || len(got.Recommendations) != 1 {
+		if got.Summary == "" || len(got.Recommendations) != 1 {
 			t.Errorf("hasil = %+v", got)
 		}
 		if got.Recommendations[0].Category != "ADMINISTRATIF" {
@@ -38,29 +37,49 @@ func TestConclusionValidate(t *testing.T) {
 		}
 	})
 
-	t.Run("valid tidak terbukti dengan followup master", func(t *testing.T) {
+	t.Run("valid tanpa rekomendasi", func(t *testing.T) {
+		req := ConclusionRequest{Summary: "Tidak cukup bukti."}
+		got, appErr := req.Validate()
+		if appErr != nil {
+			t.Fatalf("tidak ingin error: %+v", appErr)
+		}
+		if len(got.Recommendations) != 0 {
+			t.Errorf("rekomendasi = %+v", got.Recommendations)
+		}
+	})
+
+	// R26: result bukan lagi input klien; nilai apa pun yang dikirim (termasuk
+	// yang dulu tidak valid) diabaikan karena hasil diturunkan dari agregat
+	// analisis per terlapor di dalam transaksi penyimpanan.
+	t.Run("result dari klien diabaikan", func(t *testing.T) {
+		req := validConclusion()
+		req.Result = "SEBAGIAN"
+		if _, appErr := req.Validate(); appErr != nil {
+			t.Fatalf("tidak ingin error: %+v", appErr)
+		}
+	})
+
+	t.Run("valid terbukti dengan followup tingkat kasus", func(t *testing.T) {
 		req := ConclusionRequest{
-			Result:  "TIDAK_TERBUKTI",
-			Summary: "Tidak cukup bukti.",
+			Summary: "Terbukti.",
 			Recommendations: []RecommendationRequest{
-				{FollowupID: "R01"},
+				{FollowupID: "R05"},
 			},
 		}
 		got, appErr := req.Validate()
 		if appErr != nil {
 			t.Fatalf("tidak ingin error: %+v", appErr)
 		}
-		if len(got.Recommendations) != 1 || got.Recommendations[0].FollowupID != "R01" {
+		if len(got.Recommendations) != 1 || got.Recommendations[0].FollowupID != "R05" {
 			t.Errorf("rekomendasi = %+v", got.Recommendations)
 		}
 	})
 
-	t.Run("valid terbukti multi rekomendasi campuran", func(t *testing.T) {
+	t.Run("valid multi rekomendasi campuran", func(t *testing.T) {
 		req := ConclusionRequest{
-			Result:  "TERBUKTI",
 			Summary: "Terbukti.",
 			Recommendations: []RecommendationRequest{
-				{FollowupID: "R04"},
+				{FollowupID: "R05"},
 				{Category: "ADMINISTRATIF", Severity: "SEDANG"},
 			},
 		}
@@ -78,24 +97,7 @@ func TestConclusionValidate(t *testing.T) {
 		mutate func(*ConclusionRequest)
 		field  string
 	}{
-		{name: "hasil kosong", mutate: func(r *ConclusionRequest) { r.Result = "" }, field: "result"},
-		{name: "hasil asing", mutate: func(r *ConclusionRequest) { r.Result = "SEBAGIAN" }, field: "result"},
 		{name: "ringkasan kosong", mutate: func(r *ConclusionRequest) { r.Summary = "  " }, field: "summary"},
-		{
-			name: "terbukti tanpa rekomendasi",
-			mutate: func(r *ConclusionRequest) {
-				r.Recommendations = nil
-			},
-			field: "recommendations",
-		},
-		{
-			name: "tidak terbukti tanpa rekomendasi",
-			mutate: func(r *ConclusionRequest) {
-				r.Result = "TIDAK_TERBUKTI"
-				r.Recommendations = nil
-			},
-			field: "recommendations",
-		},
 		{
 			name: "kategori tidak valid",
 			mutate: func(r *ConclusionRequest) {
@@ -113,7 +115,7 @@ func TestConclusionValidate(t *testing.T) {
 		{
 			name: "followup dan legacy sekaligus",
 			mutate: func(r *ConclusionRequest) {
-				r.Recommendations[0].FollowupID = "R04"
+				r.Recommendations[0].FollowupID = "R05"
 			},
 			field: "recommendations[0].category",
 		},
@@ -139,6 +141,34 @@ func TestConclusionValidate(t *testing.T) {
 		_, appErr := req.Validate()
 		if appErr == nil || appErr.Fields["summary"] == "" {
 			t.Fatalf("ingin error summary, dapat %+v", appErr)
+		}
+	})
+}
+
+func TestValidateConclusionForResult(t *testing.T) {
+	recs := []RecommendationInput{{FollowupID: "R05"}}
+
+	t.Run("terbukti dengan rekomendasi", func(t *testing.T) {
+		if appErr := validateConclusionForResult(conclusionTerbukti, recs); appErr != nil {
+			t.Fatalf("tidak ingin error: %+v", appErr)
+		}
+	})
+
+	t.Run("terbukti tanpa rekomendasi ditolak", func(t *testing.T) {
+		appErr := validateConclusionForResult(conclusionTerbukti, nil)
+		if appErr == nil || appErr.Status != 422 {
+			t.Fatalf("ingin 422, dapat %+v", appErr)
+		}
+		if appErr.Fields["recommendations"] == "" {
+			t.Errorf("tidak ada pesan recommendations: %+v", appErr.Fields)
+		}
+	})
+
+	// R24: TIDAK_TERBUKTI tidak memiliki followup tingkat kasus (pemulihan
+	// terlapor R01–R03 dicatat pada analisis per terlapor).
+	t.Run("tidak terbukti tanpa rekomendasi sah", func(t *testing.T) {
+		if appErr := validateConclusionForResult(conclusionTidakTerbukti, nil); appErr != nil {
+			t.Fatalf("tidak ingin error: %+v", appErr)
 		}
 	})
 }
