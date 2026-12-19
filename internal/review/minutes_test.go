@@ -18,8 +18,7 @@ func validMinutes() MinutesInput {
 	// Hubungan dengan korban tidak dirender pada identitas terlapor.
 	accused.Relation = ""
 	return MinutesInput{
-		Number:    "001/BAP/XII/2026",
-		Subject:   "Pengaduan dugaan kekerasan",
+		Subject: "Pengaduan dugaan kekerasan",
 		Reporter:  person,
 		Accused:   []MinutesPerson{accused},
 		Victims:   []MinutesPerson{person},
@@ -134,7 +133,10 @@ func TestMinutesToBAPDerivesIncidentFields(t *testing.T) {
 		{DateStart: "2026-12-02", Time: "19.00 WIB", Location: "Gedung A", Description: "Kejadian pertama"},
 		{DateStart: "2026-12-05", DateEnd: "2026-12-06", Location: "Gedung B", Description: "Kejadian kedua"},
 	}
-	bap := in.toBAP("20481735")
+	bap := in.toBAP("20481735", "001/BAP/PPKPT/XII/2026")
+	if bap.Number != "001/BAP/PPKPT/XII/2026" {
+		t.Errorf("nomor = %q", bap.Number)
+	}
 	if bap.IncidentDate != "1. 2 Desember 2026\n2. 5 Desember 2026 – 6 Desember 2026" {
 		t.Errorf("tanggal kejadian = %q", bap.IncidentDate)
 	}
@@ -153,7 +155,7 @@ func TestMinutesToBAPDerivesIncidentFields(t *testing.T) {
 	// Satu kejadian tanpa waktu: baris waktu tetap dicetak "-" agar tidak kosong.
 	single := validMinutes()
 	single.Incidents = []MinutesIncident{{DateStart: "2026-12-02", Location: "Gedung A", Description: "Kejadian pertama"}}
-	bap = single.toBAP("20481735")
+	bap = single.toBAP("20481735", "002/BAP/PPKPT/XII/2026")
 	if bap.IncidentDate != "2 Desember 2026" || bap.IncidentLocation != "Gedung A" ||
 		bap.IncidentTime != "-" || bap.Chronology[0].Time != "2 Desember 2026" {
 		t.Errorf("satu kejadian = %q %q %q %+v", bap.IncidentDate, bap.IncidentLocation, bap.IncidentTime, bap.Chronology)

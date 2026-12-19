@@ -15,6 +15,7 @@ import (
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/deadline"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/evidence"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/letter"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/numbering"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/db"
 	"github.com/RidwanRamdhani/ppkpt-backend/internal/platform/httpx"
 	"github.com/jackc/pgx/v5"
@@ -23,8 +24,9 @@ import (
 // Berita Acara Pengaduan (BAP) dibuat sistem dari data kasus, bukan
 // diunggah. Satgas PJ membuka draf yang sudah terisi otomatis, melengkapi
 // data yang tidak tersimpan di sistem (mis. tempat/tanggal lahir, waktu
-// kejadian, nomor BAP), mempratinjau PDF, lalu menyimpannya sebagai berkas
-// kategori BAI sehingga tetap tampil dan dapat diunduh seperti sebelumnya.
+// kejadian), mempratinjau PDF, lalu menyimpannya sebagai berkas kategori BAI
+// sehingga tetap tampil dan dapat diunduh seperti sebelumnya. Nomor BAP
+// diterbitkan sistem saat simpan; pratinjau memakai placeholder.
 
 const (
 	maxMinutesShortRunes = 200
@@ -61,7 +63,6 @@ type MinutesIncident struct {
 // dari data kasus; POST preview dan POST simpan menerimanya kembali setelah
 // diubah Satgas.
 type MinutesInput struct {
-	Number  string `json:"number"`
 	Subject string `json:"subject"`
 
 	Reporter MinutesPerson   `json:"reporter"`
@@ -93,6 +94,7 @@ type MinutesInput struct {
 // MinutesResult adalah respons POST /api/cases/{id}/minutes.
 type MinutesResult struct {
 	EvidenceID   int64     `json:"evidence_id"`
+	LetterNumber string    `json:"letter_number"`
 	OriginalName string    `json:"original_name"`
 	SizeBytes    int64     `json:"size_bytes"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -163,16 +165,19 @@ func (s *Service) PreviewMinutes(ctx context.Context, actor Actor, reportID int6
 		return nil, "", err
 	}
 	caseNumber := strings.TrimSpace(access.caseNumber)
-	pdf, err := letter.RenderBAP(clean.toBAP(caseNumber))
+	pdf, err := letter.RenderBAP(clean.toBAP(caseNumber, numbering.Placeholder))
 	if err != nil {
 		return nil, "", fmt.Errorf("review: render berita acara: %w", err)
 	}
 	return pdf, letter.BAPFileName(caseNumber), nil
 }
 
-// SaveMinutes merender berita acara dan menyimpannya sebagai berkas BAI.
+// SaveMinutes merender berita acara bernomor, menyimpannya sebagai berkas BAI,
+// dan mencatat nomornya di registry bap_letters. Nomor diterbitkan sistem di
+// dalam transaksi yang sama dengan penyimpanan sehingga kegagalan simpan tidak
+// membakar nomor; setiap simpan berita acara mendapat nomor baru.
 func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, input MinutesInput, ip string) (MinutesResult, error) {
-	pdf, filename, err := s.PreviewMinutes(ctx, actor, reportID, input)
+	access, err := s.requireMinutesWriter(ctx, actor, reportID)
 	if err != nil {
 		return MinutesResult{}, err
 	}
@@ -188,19 +193,12 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 	if s.evidence == nil {
 		return MinutesResult{}, errors.New("review: layanan evidence tidak tersedia")
 	}
+	caseNumber := strings.TrimSpace(access.caseNumber)
 
-	stored, cleanup, err := s.evidence.StoreGenerated(ctx, filename, "application/pdf", ".pdf", pdf)
-	if err != nil {
-		return MinutesResult{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			cleanup()
-		}
-	}()
-
-	var result MinutesResult
+	var (
+		result  MinutesResult
+		cleanup func()
+	)
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		current, err := s.requireAssignee(ctx, tx, reportID, actor.UserID)
 		if err != nil {
@@ -209,6 +207,19 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 		if !caseEvidenceWritable(current.status) {
 			return httpx.ErrConflict("Berita acara tidak dapat dibuat pada tahap kasus ini.")
 		}
+		number, err := numbering.Next(ctx, tx, numbering.KindMinutes, s.now())
+		if err != nil {
+			return err
+		}
+		pdf, err := letter.RenderBAP(clean.toBAP(caseNumber, number))
+		if err != nil {
+			return fmt.Errorf("review: render berita acara: %w", err)
+		}
+		stored, storedCleanup, err := s.evidence.StoreGenerated(ctx, letter.BAPFileName(caseNumber), "application/pdf", ".pdf", pdf)
+		if err != nil {
+			return err
+		}
+		cleanup = storedCleanup
 		if err := s.evidence.SaveMetadata(ctx, tx, reportID, evidence.CategoryBAI, stored, &actor.UserID); err != nil {
 			return err
 		}
@@ -216,6 +227,12 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 			`SELECT id, uploaded_at FROM evidences WHERE stored_name = $1`,
 			stored[0].StoredName).Scan(&result.EvidenceID, &result.CreatedAt); err != nil {
 			return fmt.Errorf("review: baca berita acara tersimpan: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO bap_letters (report_id, evidence_id, letter_number, issued_by, issued_at)
+			VALUES ($1, $2, $3, $4, now())`,
+			reportID, result.EvidenceID, number, actor.UserID); err != nil {
+			return fmt.Errorf("review: catat nomor berita acara: %w", err)
 		}
 		// Isian disimpan agar berita acara berikutnya terisi dengan data yang
 		// sudah dilengkapi Satgas.
@@ -227,6 +244,9 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 			reportID, cleanJSON, actor.UserID); err != nil {
 			return fmt.Errorf("review: simpan isian berita acara: %w", err)
 		}
+		result.LetterNumber = number
+		result.OriginalName = stored[0].OriginalName
+		result.SizeBytes = stored[0].SizeBytes
 		return s.audit.Log(ctx, tx, audit.Event{
 			ActorType: audit.ActorUser,
 			UserID:    &actor.UserID,
@@ -235,17 +255,18 @@ func (s *Service) SaveMinutes(ctx context.Context, actor Actor, reportID int64, 
 			EntityID:  &reportID,
 			IP:        ip,
 			Detail: map[string]any{
-				"evidence_id": result.EvidenceID,
-				"size_bytes":  len(pdf),
+				"evidence_id":   result.EvidenceID,
+				"size_bytes":    len(pdf),
+				"letter_number": number,
 			},
 		})
 	})
 	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		return MinutesResult{}, err
 	}
-	committed = true
-	result.OriginalName = stored[0].OriginalName
-	result.SizeBytes = stored[0].SizeBytes
 	return result, nil
 }
 
@@ -313,7 +334,6 @@ func (in MinutesInput) normalize() (MinutesInput, error) {
 		short(prefix+".birth", &p.Birth)
 	}
 
-	short("number", &in.Number)
 	short("subject", &in.Subject)
 	person("reporter", &in.Reporter, true)
 	if len(in.Accused) == 0 {
@@ -427,7 +447,7 @@ func checkMinutesText(fields map[string]string, field, value string, maxRunes in
 	}
 }
 
-func (in MinutesInput) toBAP(caseNumber string) letter.BAPData {
+func (in MinutesInput) toBAP(caseNumber, number string) letter.BAPData {
 	person := func(p MinutesPerson) letter.BAPPerson {
 		return letter.BAPPerson{
 			Name: p.Name, Gender: p.Gender, IDNumber: p.IDNumber, Unit: p.Unit,
@@ -469,7 +489,7 @@ func (in MinutesInput) toBAP(caseNumber string) letter.BAPData {
 	}
 	return letter.BAPData{
 		CaseNumber:        caseNumber,
-		Number:            in.Number,
+		Number:            number,
 		Subject:           in.Subject,
 		Reporter:          person(in.Reporter),
 		Accused:           people(in.Accused),
