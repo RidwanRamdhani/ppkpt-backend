@@ -72,6 +72,7 @@ ORDER BY count(DISTINCT r.id) DESC, 1`
 // sanctionSeverityDistributionSQL memakai level sanksi terpilih pada
 // case_analyses (revisi Fase 3) untuk kasus yang memiliki analisis; kasus
 // pra-Fase 3 tanpa analisis memakai fallback severity rekomendasi lama (D35).
+// Sanksi tambahan (teks bebas) ikut dihitung bila severity-nya diisi.
 const sanctionSeverityDistributionSQL = `
 SELECT severity, count(DISTINCT report_id)
 FROM (
@@ -84,6 +85,16 @@ FROM (
   WHERE r.created_at >= $1 AND r.created_at < $2
     AND c.submission_status = 'DIAJUKAN'
     AND ca.track = 'PPKPT' AND ca.outcome = 'TERBUKTI'
+  UNION ALL
+  SELECT ca.report_id, csc.severity
+  FROM reports r
+  JOIN conclusions c ON c.report_id = r.id
+  JOIN case_analyses ca ON ca.report_id = r.id
+  JOIN case_analysis_sanctions_custom csc ON csc.analysis_id = ca.id
+  WHERE r.created_at >= $1 AND r.created_at < $2
+    AND c.submission_status = 'DIAJUKAN'
+    AND ca.track = 'PPKPT' AND ca.outcome = 'TERBUKTI'
+    AND csc.severity IS NOT NULL
   UNION ALL
   SELECT r.id AS report_id, rc.severity
   FROM reports r

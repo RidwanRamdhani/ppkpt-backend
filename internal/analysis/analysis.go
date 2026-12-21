@@ -70,6 +70,25 @@ type SanctionView struct {
 	Clause    ClauseView `json:"clause"`
 }
 
+// CustomFactorView adalah faktor meringankan/memberatkan teks bebas di luar
+// master regulasi. Kind mengikuti master: MITIGATING atau AGGRAVATING.
+type CustomFactorView struct {
+	ID           int64  `json:"id"`
+	Kind         string `json:"kind"`
+	Label        string `json:"label"`
+	EvidenceNote string `json:"evidence_note"`
+	Custom       bool   `json:"custom"`
+}
+
+// CustomSanctionView adalah sanksi teks bebas di luar master regulasi.
+// Severity opsional (RINGAN/SEDANG/BERAT).
+type CustomSanctionView struct {
+	ID       int64  `json:"id"`
+	Label    string `json:"label"`
+	Severity string `json:"severity,omitempty"`
+	Custom   bool   `json:"custom"`
+}
+
 // FollowupView adalah rekomendasi Satgas terpilih pada analisis.
 type FollowupView struct {
 	ID      string     `json:"id"`
@@ -102,8 +121,10 @@ type AnalysisView struct {
 	MasterVersionID      string          `json:"master_version_id"`
 	ReviewStatus         string          `json:"review_status"`
 	LegalBasis           *LegalBasisView `json:"legal_basis,omitempty"`
-	Factors              []FactorView    `json:"factors"`
-	Followups            []FollowupView  `json:"followups"`
+	Factors              []FactorView         `json:"factors"`
+	CustomFactors        []CustomFactorView   `json:"custom_factors"`
+	CustomSanctions      []CustomSanctionView `json:"custom_sanctions"`
+	Followups            []FollowupView       `json:"followups"`
 	FollowupIDs          []string        `json:"followup_ids"`
 	CreatedBy            MemberRef       `json:"created_by"`
 	CreatedAt            time.Time       `json:"created_at"`
@@ -262,6 +283,18 @@ JOIN ppkpt_master.clauses c ON c.id = s.clause_id
 WHERE cas.analysis_id = $1
 ORDER BY s.id`
 
+const analysisCustomFactorsSQL = `
+SELECT id, kind, label, COALESCE(evidence_note, '')
+FROM case_analysis_factors_custom
+WHERE analysis_id = $1
+ORDER BY kind, id`
+
+const analysisCustomSanctionsSQL = `
+SELECT id, label, COALESCE(severity, '')
+FROM case_analysis_sanctions_custom
+WHERE analysis_id = $1
+ORDER BY id`
+
 func scanAnalysisRow(row pgx.Row) (analysisRow, error) {
 	var r analysisRow
 	err := row.Scan(
@@ -307,6 +340,8 @@ func (r analysisRow) baseView() AnalysisView {
 		MasterVersionID:      r.masterVersionID,
 		ReviewStatus:         r.reviewStatus,
 		Factors:              []FactorView{},
+		CustomFactors:        []CustomFactorView{},
+		CustomSanctions:      []CustomSanctionView{},
 		Followups:            []FollowupView{},
 		FollowupIDs:          []string{},
 		CreatedBy:            MemberRef{ID: r.createdByID, Name: r.createdByName},
@@ -504,6 +539,24 @@ func loadAnalysisDetails(ctx context.Context, q db.DBTX, r analysisRow) (Analysi
 	}
 	factorRows.Close()
 
+	customFactorRows, err := q.Query(ctx, analysisCustomFactorsSQL, r.id)
+	if err != nil {
+		return AnalysisView{}, fmt.Errorf("analysis: baca faktor tambahan: %w", err)
+	}
+	for customFactorRows.Next() {
+		factor := CustomFactorView{Custom: true}
+		if err := customFactorRows.Scan(&factor.ID, &factor.Kind, &factor.Label, &factor.EvidenceNote); err != nil {
+			customFactorRows.Close()
+			return AnalysisView{}, fmt.Errorf("analysis: baca faktor tambahan: %w", err)
+		}
+		view.CustomFactors = append(view.CustomFactors, factor)
+	}
+	if err := customFactorRows.Err(); err != nil {
+		customFactorRows.Close()
+		return AnalysisView{}, fmt.Errorf("analysis: iterasi faktor tambahan: %w", err)
+	}
+	customFactorRows.Close()
+
 	followupRows, err := q.Query(ctx, analysisFollowupsSQL, r.id)
 	if err != nil {
 		return AnalysisView{}, fmt.Errorf("analysis: baca tindak lanjut: %w", err)
@@ -558,6 +611,24 @@ func loadAnalysisDetails(ctx context.Context, q db.DBTX, r analysisRow) (Analysi
 		view.Sanction = &primary
 		view.SanctionID = primary.ID
 	}
+
+	customSanctionRows, err := q.Query(ctx, analysisCustomSanctionsSQL, r.id)
+	if err != nil {
+		return AnalysisView{}, fmt.Errorf("analysis: baca sanksi tambahan: %w", err)
+	}
+	for customSanctionRows.Next() {
+		sanction := CustomSanctionView{Custom: true}
+		if err := customSanctionRows.Scan(&sanction.ID, &sanction.Label, &sanction.Severity); err != nil {
+			customSanctionRows.Close()
+			return AnalysisView{}, fmt.Errorf("analysis: baca sanksi tambahan: %w", err)
+		}
+		view.CustomSanctions = append(view.CustomSanctions, sanction)
+	}
+	if err := customSanctionRows.Err(); err != nil {
+		customSanctionRows.Close()
+		return AnalysisView{}, fmt.Errorf("analysis: iterasi sanksi tambahan: %w", err)
+	}
+	customSanctionRows.Close()
 	return view, nil
 }
 
@@ -719,6 +790,36 @@ func (s *Service) SaveAnalysis(
 		}
 
 		if _, err := tx.Exec(ctx,
+			`DELETE FROM case_analysis_factors_custom WHERE analysis_id = $1`, analysisID,
+		); err != nil {
+			return fmt.Errorf("analysis: ganti faktor tambahan: %w", err)
+		}
+		for _, factor := range input.CustomFactors {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO case_analysis_factors_custom (analysis_id, kind, label, evidence_note)
+				VALUES ($1, $2, $3, $4)`,
+				analysisID, factor.Kind, factor.Label, nullIfEmpty(factor.EvidenceNote),
+			); err != nil {
+				return fmt.Errorf("analysis: simpan faktor tambahan: %w", err)
+			}
+		}
+
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM case_analysis_sanctions_custom WHERE analysis_id = $1`, analysisID,
+		); err != nil {
+			return fmt.Errorf("analysis: ganti sanksi tambahan: %w", err)
+		}
+		for _, sanction := range input.CustomSanctions {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO case_analysis_sanctions_custom (analysis_id, label, severity)
+				VALUES ($1, $2, NULLIF($3, ''))`,
+				analysisID, sanction.Label, sanction.Severity,
+			); err != nil {
+				return fmt.Errorf("analysis: simpan sanksi tambahan: %w", err)
+			}
+		}
+
+		if _, err := tx.Exec(ctx,
 			`DELETE FROM case_analysis_followups WHERE analysis_id = $1`, analysisID,
 		); err != nil {
 			return fmt.Errorf("analysis: ganti tindak lanjut: %w", err)
@@ -748,6 +849,8 @@ func (s *Service) SaveAnalysis(
 				"ethics_violation_ids": input.EthicsViolationIDs,
 				"sanction_id":          primarySanctionID,
 				"sanction_ids":         input.SanctionIDs,
+				"custom_factors":       input.CustomFactors,
+				"custom_sanctions":     input.CustomSanctions,
 			},
 		}); err != nil {
 			return err
@@ -813,12 +916,14 @@ func validateTrackMaster(ctx context.Context, q db.DBTX, input AnalysisInput) (s
 
 func validateSanction(ctx context.Context, q db.DBTX, input AnalysisInput) error {
 	if input.Outcome == OutcomeTidakTerbukti {
-		if len(input.SanctionIDs) > 0 {
+		if len(input.SanctionIDs) > 0 || len(input.CustomSanctions) > 0 {
 			return fieldValidation("sanction_ids", "Kasus tidak terbukti tidak menampilkan sanksi.")
 		}
 		return nil
 	}
-	if input.Track == TrackPPKPT && len(input.SanctionIDs) == 0 {
+	// Sanksi tambahan (teks bebas) dihitung sebagai sanksi terpilih untuk
+	// kewajiban minimal satu sanksi pada jalur PPKPT.
+	if input.Track == TrackPPKPT && len(input.SanctionIDs) == 0 && len(input.CustomSanctions) == 0 {
 		return fieldValidation("sanction_ids", "Pilih minimal satu sanksi PPKPT untuk terlapor yang terbukti.")
 	}
 
