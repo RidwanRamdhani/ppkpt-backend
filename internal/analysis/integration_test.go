@@ -290,6 +290,91 @@ func TestIntegrationSaveAnalysisUpsertDanProyeksi(t *testing.T) {
 	}
 }
 
+// TestIntegrationSaveAnalysisCustomEntries memastikan faktor & sanksi teks
+// bebas tersimpan per analisis, terbaca kembali, diganti utuh saat upsert,
+// dan mengikuti aturan sanksi (tidak terbukti tanpa sanksi; sanksi custom
+// dihitung sebagai sanksi terpilih pada jalur PPKPT).
+func TestIntegrationSaveAnalysisCustomEntries(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+	reportID, partyID := e.report("PEMERIKSAAN", e.satgasA)
+
+	req := validAnalysis(partyID)
+	req.CustomFactors = []analysis.CustomFactorRequest{
+		{Kind: analysis.FactorMitigating, Label: "Korban dan pelaku telah berdamai", EvidenceNote: "Berita acara hal. 2"},
+		{Kind: analysis.FactorAggravating, Label: "Pelaku mengulang perbuatan di unit lain", EvidenceNote: "Keterangan saksi"},
+	}
+	req.CustomSanctions = []analysis.CustomSanctionRequest{
+		{Label: "Pencatatan etik di RISET", Severity: analysis.SeverityRingan},
+		{Label: "Wajib pelatihan integritas 3 bulan"},
+	}
+	view, err := e.svc.SaveAnalysis(ctx, satgasActor(e.satgasA), reportID, req, "")
+	if err != nil {
+		t.Fatalf("SaveAnalysis custom: %v", err)
+	}
+	if len(view.CustomFactors) != 2 || view.CustomFactors[0].Kind != "AGGRAVATING" || view.CustomFactors[1].Kind != "MITIGATING" {
+		t.Errorf("faktor custom = %+v", view.CustomFactors)
+	}
+	if !view.CustomFactors[0].Custom || view.CustomFactors[0].EvidenceNote != "Keterangan saksi" || view.CustomFactors[0].Label == "" {
+		t.Errorf("faktor custom pertama = %+v", view.CustomFactors[0])
+	}
+	if len(view.CustomSanctions) != 2 || view.CustomSanctions[0].Label != "Pencatatan etik di RISET" || view.CustomSanctions[0].Severity != "RINGAN" {
+		t.Errorf("sanksi custom = %+v", view.CustomSanctions)
+	}
+	if !view.CustomSanctions[0].Custom || view.CustomSanctions[1].Severity != "" {
+		t.Errorf("sanksi custom kedua = %+v", view.CustomSanctions[1])
+	}
+	// Daftar master tetap terpisah: sanksi/faktor custom tidak masuk pivot master.
+	if len(view.SanctionIDs) != 1 || view.SanctionIDs[0] != "S006" || len(view.Factors) != 1 {
+		t.Errorf("master ikut berubah = sanksi %+v faktor %+v", view.SanctionIDs, view.Factors)
+	}
+
+	// Upsert: entri custom diganti utuh, bukan ditambah.
+	updated := validAnalysis(partyID)
+	updated.CustomFactors = []analysis.CustomFactorRequest{
+		{Kind: analysis.FactorMitigating, Label: "Faktor pengganti"},
+	}
+	updated.CustomSanctions = nil
+	view, err = e.svc.SaveAnalysis(ctx, satgasActor(e.satgasA), reportID, updated, "")
+	if err != nil {
+		t.Fatalf("SaveAnalysis upsert custom: %v", err)
+	}
+	if len(view.CustomFactors) != 1 || view.CustomFactors[0].Label != "Faktor pengganti" || len(view.CustomSanctions) != 0 {
+		t.Errorf("custom setelah upsert = faktor %+v sanksi %+v", view.CustomFactors, view.CustomSanctions)
+	}
+	var factorCount, sanctionCount int
+	if err := e.pool.QueryRow(ctx, `
+		SELECT count(*) FROM case_analysis_factors_custom WHERE analysis_id = $1`,
+		view.ID).Scan(&factorCount); err != nil {
+		t.Fatalf("hitung faktor custom: %v", err)
+	}
+	if err := e.pool.QueryRow(ctx, `
+		SELECT count(*) FROM case_analysis_sanctions_custom WHERE analysis_id = $1`,
+		view.ID).Scan(&sanctionCount); err != nil {
+		t.Fatalf("hitung sanksi custom: %v", err)
+	}
+	if factorCount != 1 || sanctionCount != 0 {
+		t.Errorf("baris custom = faktor %d sanksi %d, ingin 1 dan 0", factorCount, sanctionCount)
+	}
+
+	// Terbukti PPKPT dengan sanksi custom saja tetap memenuhi minimal satu sanksi.
+	customOnly := validAnalysis(partyID)
+	customOnly.SanctionID = ""
+	customOnly.CustomSanctions = []analysis.CustomSanctionRequest{{Label: "Sanksi tambahan tunggal"}}
+	if _, err := e.svc.SaveAnalysis(ctx, satgasActor(e.satgasA), reportID, customOnly, ""); err != nil {
+		t.Fatalf("sanksi custom saja dianggap sanksi terpilih: %v", err)
+	}
+
+	// Tidak terbukti tidak boleh menampilkan sanksi custom.
+	notProven := validAnalysis(partyID)
+	notProven.Outcome = analysis.OutcomeTidakTerbukti
+	notProven.SanctionID = ""
+	notProven.FollowupIDs = []string{"R01"}
+	notProven.CustomSanctions = []analysis.CustomSanctionRequest{{Label: "Sanksi terlarang"}}
+	_, err = e.svc.SaveAnalysis(ctx, satgasActor(e.satgasA), reportID, notProven, "")
+	appErrStatus(t, err, 422)
+}
+
 func TestIntegrationAnalysesKelengkapanDanAkses(t *testing.T) {
 	e := newIntegrationEnv(t)
 	ctx := context.Background()

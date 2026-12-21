@@ -437,6 +437,18 @@ func TestIntegrationSanctionSeverityFromAnalyses(t *testing.T) {
 		VALUES ($1, 'S006')`, analysisID); err != nil {
 		t.Fatalf("buat pivot sanksi analisis: %v", err)
 	}
+	// Sanksi tambahan (teks bebas) ber-severity ikut dihitung pada distribusi.
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO case_analysis_sanctions_custom (analysis_id, label, severity)
+		VALUES ($1, 'Sanksi tambahan uji', 'RINGAN')`, analysisID); err != nil {
+		t.Fatalf("buat sanksi tambahan analisis: %v", err)
+	}
+	// Sanksi tambahan tanpa severity tidak dihitung.
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO case_analysis_sanctions_custom (analysis_id, label, severity)
+		VALUES ($1, 'Sanksi tambahan tanpa tingkat', NULL)`, analysisID); err != nil {
+		t.Fatalf("buat sanksi tambahan tanpa tingkat: %v", err)
+	}
 
 	resp, err := env.svc.Distribution(ctx,
 		dashboard.Actor{UserID: env.pejabat, Role: auth.RolePejabat},
@@ -446,6 +458,9 @@ func TestIntegrationSanctionSeverityFromAnalyses(t *testing.T) {
 	}
 	if got := bucketCount(resp.BySanctionSeverity, "BERAT"); got != 1 {
 		t.Errorf("sanksi BERAT dari analisis = %d, ingin 1", got)
+	}
+	if got := bucketCount(resp.BySanctionSeverity, "RINGAN"); got != 1 {
+		t.Errorf("sanksi custom RINGAN dari analisis = %d, ingin 1", got)
 	}
 	if got := bucketCount(resp.BySanctionSeverity, "SEDANG"); got > 0 {
 		t.Errorf("fallback SEDANG seharusnya tidak dipakai saat analisis ada: %d", got)
