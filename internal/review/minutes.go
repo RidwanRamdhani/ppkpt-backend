@@ -441,7 +441,7 @@ func checkMinutesText(fields map[string]string, field, value string, maxRunes in
 	case utf8.RuneCountInString(value) > maxRunes:
 		fields[field] = fmt.Sprintf("Maksimal %d karakter.", maxRunes)
 	case strings.IndexFunc(value, func(r rune) bool {
-		return unicode.IsControl(r) && !(multiline && r == '\n')
+		return unicode.IsControl(r) && (!multiline || r != '\n')
 	}) >= 0:
 		fields[field] = "Mengandung karakter yang tidak diizinkan."
 	}

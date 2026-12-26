@@ -154,7 +154,7 @@ func (h *LetterHandler) UploadSigned(w http.ResponseWriter, r *http.Request) {
 		writeFieldError(w, "file", "Pilih berkas PDF surat tugas yang sudah ditandatangani.")
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	pdf, err := io.ReadAll(io.LimitReader(file, MaxSignedLetterBytes+1))
 	if err != nil {
 		writeFieldError(w, "file", "Berkas tidak dapat dibaca.")
@@ -207,5 +207,5 @@ func writePDF(w http.ResponseWriter, pdf []byte, filename string, inline bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(pdf)
+	_, _ = w.Write(pdf) //nolint:gosec // G705: PDF dibangkitkan server, dikirim sebagai application/pdf + nosniff
 }
