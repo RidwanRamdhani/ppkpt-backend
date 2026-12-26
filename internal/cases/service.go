@@ -231,6 +231,8 @@ func (s *Service) List(ctx context.Context, actor Actor, f Filter) (ListPage, er
 			&row.SubmittedAt,
 			&row.DecisionType,
 			&row.DecidedAt,
+			&row.PossibleDuplicateOf,
+			&row.DuplicateOfNumber,
 			&row.Total,
 		); err != nil {
 			return ListPage{}, fmt.Errorf("cases: baca daftar kasus: %w", err)
@@ -269,7 +271,10 @@ func (s *Service) List(ctx context.Context, actor Actor, f Filter) (ListPage, er
 			CaseCondition:  row.CaseCondition,
 			AssignedTo:     assigned,
 			Deadline:       s.deadlineView(row.Status, row.ReviewDueAt, row.ExamDueAt),
-			CreatedAt:      row.CreatedAt,
+			// Ditampilkan hanya bila laporan ditandai kemungkinan duplikat
+			// dalam jendela waktu deteksi; berisi case_number laporan asal.
+			PossibleDuplicateOf: row.DuplicateOfNumber,
+			CreatedAt:           row.CreatedAt,
 		})
 	}
 	if err := rows.Err(); err != nil {

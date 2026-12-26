@@ -1240,3 +1240,86 @@ func TestIntegrasiDetailPhase10(t *testing.T) {
 		t.Errorf("flag penutupan salah: delivery=%v close=%v", pj.CanRecordDelivery, pj.CanClose)
 	}
 }
+
+// TestIntegrasiListMenandaiKemungkinanDuplikat memastikan flag duplikat (SEC-19)
+// hanya muncul di proyeksi Satgas dan berisi case_number laporan asal.
+func TestIntegrasiListMenandaiKemungkinanDuplikat(t *testing.T) {
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+
+	original := e.report(reportSeed{
+		suffix: "D1", status: "DILAPORKAN", violation: "PERUNDUNGAN",
+	})
+	duplicate := e.report(reportSeed{
+		suffix: "D2", status: "DILAPORKAN", violation: "PERUNDUNGAN",
+	})
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE reports SET possible_duplicate_of = $1 WHERE id = $2`, original, duplicate); err != nil {
+		t.Fatalf("tandai duplikat: %v", err)
+	}
+
+	page, err := e.svc.List(ctx, cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas}, cases.Filter{
+		Query: e.prefix, Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	items, ok := page.Items.([]cases.SatgasListItem)
+	if !ok {
+		t.Fatalf("tipe items = %T", page.Items)
+	}
+
+	wantNumber := e.prefix + "D1"
+	var seenOriginal, seenDuplicate bool
+	for _, item := range items {
+		switch item.ID {
+		case original:
+			seenOriginal = true
+			if item.PossibleDuplicateOf != nil {
+				t.Errorf("laporan asal ditandai duplikat: %q", *item.PossibleDuplicateOf)
+			}
+		case duplicate:
+			seenDuplicate = true
+			if item.PossibleDuplicateOf == nil || *item.PossibleDuplicateOf != wantNumber {
+				t.Errorf("possible_duplicate_of = %v, ingin %q", item.PossibleDuplicateOf, wantNumber)
+			}
+		}
+	}
+	if !seenOriginal || !seenDuplicate {
+		t.Fatalf("laporan uji tidak ditemukan di daftar: original=%v duplicate=%v", seenOriginal, seenDuplicate)
+	}
+
+	raw, err := json.Marshal(items)
+	if err != nil {
+		t.Fatalf("marshal items: %v", err)
+	}
+	if !strings.Contains(string(raw), `"possible_duplicate_of":"`+wantNumber+`"`) {
+		t.Errorf("respons daftar Satgas tidak memuat possible_duplicate_of: %s", raw)
+	}
+
+	detail, err := e.svc.Detail(ctx, cases.Actor{UserID: e.satgasA, Role: auth.RoleSatgas}, duplicate, "")
+	if err != nil {
+		t.Fatalf("Detail: %v", err)
+	}
+	satgasDetail, ok := detail.(*cases.SatgasDetail)
+	if !ok {
+		t.Fatalf("tipe detail = %T", detail)
+	}
+	if satgasDetail.PossibleDuplicateOf == nil || *satgasDetail.PossibleDuplicateOf != wantNumber {
+		t.Errorf("possible_duplicate_of detail = %v, ingin %q", satgasDetail.PossibleDuplicateOf, wantNumber)
+	}
+
+	officialPage, err := e.svc.List(ctx, cases.Actor{UserID: e.pejabat, Role: auth.RolePejabat}, cases.Filter{
+		Query: e.prefix, Page: 1, PageSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("List Pejabat: %v", err)
+	}
+	rawOfficial, err := json.Marshal(officialPage.Items)
+	if err != nil {
+		t.Fatalf("marshal items Pejabat: %v", err)
+	}
+	if strings.Contains(string(rawOfficial), "possible_duplicate_of") {
+		t.Errorf("proyeksi Pejabat memuat possible_duplicate_of: %s", rawOfficial)
+	}
+}

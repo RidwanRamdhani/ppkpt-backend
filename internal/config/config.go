@@ -26,6 +26,10 @@ type Config struct {
 	PinMaxAttempts   int
 	PinLockMinutes   int
 
+	// DuplicateWindowHours adalah jendela deteksi kemungkinan laporan duplikat
+	// berdasarkan fingerprint konten (SEC-19).
+	DuplicateWindowHours int
+
 	MFA MFA
 
 	Storage Storage
@@ -101,6 +105,7 @@ func Load() (Config, error) {
 		LoginLockMinutes:     getenvInt("LOGIN_LOCK_MINUTES", 15),
 		PinMaxAttempts:       getenvInt("PIN_MAX_ATTEMPTS", 5),
 		PinLockMinutes:       getenvInt("PIN_LOCK_MINUTES", 15),
+		DuplicateWindowHours: getenvInt("DUPLICATE_WINDOW_HOURS", 72),
 		MFA: MFA{
 			// Aman secara default di produksi, tetapi tetap bisa dimatikan
 			// untuk dev/test sesuai DECISIONS T15.

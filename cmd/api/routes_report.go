@@ -19,11 +19,12 @@ func registerReportRoutes(mux *http.ServeMux, deps Dependencies) {
 		deps.Notifier,
 		deps.Logger,
 		report.Options{
-			BcryptCost:     deps.Config.BcryptCost,
-			PinMaxAttempts: deps.Config.PinMaxAttempts,
-			PinLockMinutes: deps.Config.PinLockMinutes,
-			ReviewDueDays:  deps.Config.Deadline.ReviewDays,
-			ExamDueDays:    deps.Config.Deadline.ExamDays,
+			BcryptCost:      deps.Config.BcryptCost,
+			PinMaxAttempts:  deps.Config.PinMaxAttempts,
+			PinLockMinutes:  deps.Config.PinLockMinutes,
+			ReviewDueDays:   deps.Config.Deadline.ReviewDays,
+			ExamDueDays:     deps.Config.Deadline.ExamDays,
+			DupeWindowHours: deps.Config.DuplicateWindowHours,
 		},
 	)
 	// Interface yang menyimpan pointer nil tetap dianggap non-nil oleh Go,

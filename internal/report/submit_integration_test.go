@@ -290,3 +290,144 @@ func TestIntegrasiSubmitInvalidTidakMenyisakanData(t *testing.T) {
 		t.Errorf("ada %d objek terunggah padahal payload tidak valid", store.putCount())
 	}
 }
+
+// TestIntegrasiSubmitMenandaiKemungkinanDuplikat memastikan SEC-19: kiriman
+// identik tetap diterima dengan tiket baru, tetapi laporan kedua ditandai
+// possible_duplicate_of; laporan berbeda atau di luar jendela waktu tidak
+// ditandai.
+func TestIntegrasiSubmitMenandaiKemungkinanDuplikat(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL tidak diisi; tes integrasi dilewati")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("koneksi: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+
+	store := newFakeObjectStore()
+	svc := report.NewService(
+		pool,
+		evidence.NewService(store, audit.NewService(), nil, evidence.Options{MaxUploadBytes: 1 << 20, MaxFiles: 5}),
+		audit.NewService(),
+		nil,
+		nil,
+		report.Options{BcryptCost: bcrypt.MinCost},
+	)
+	handler := report.NewHandler(svc, nil, nil, nil, 20<<20)
+
+	var created []int64
+	defer func() {
+		if len(created) == 0 {
+			return
+		}
+		if _, err := pool.Exec(context.Background(),
+			`DELETE FROM reports WHERE id = ANY($1)`, created); err != nil {
+			t.Logf("bersihkan laporan uji gagal (abaikan): %v", err)
+		}
+	}()
+
+	submit := func(req report.SubmitRequest) (report.Result, int64) {
+		t.Helper()
+		payload, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		handler.Submit(rec, newMultipartRequest(t, string(payload), "",
+			[]upload{{name: "bukti.png", content: pngContent()}}))
+		if rec.Code != 201 {
+			t.Fatalf("status = %d (%s), ingin 201", rec.Code, rec.Body.String())
+		}
+		var result report.Result
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatalf("decode hasil: %v", err)
+		}
+		var id int64
+		if err := pool.QueryRow(ctx,
+			`SELECT id FROM reports WHERE case_number = $1`, result.CaseNumber).Scan(&id); err != nil {
+			t.Fatalf("baca id laporan: %v", err)
+		}
+		created = append(created, id)
+		return result, id
+	}
+
+	firstResult, firstID := submit(validRequest())
+	secondResult, secondID := submit(validRequest())
+	if firstResult.CaseNumber == secondResult.CaseNumber {
+		t.Fatalf("tiket kedua sama dengan pertama: %s", firstResult.CaseNumber)
+	}
+
+	var (
+		firstFP, secondFP   string
+		firstDup, secondDup *int64
+	)
+	if err := pool.QueryRow(ctx,
+		`SELECT content_fingerprint, possible_duplicate_of FROM reports WHERE id = $1`, firstID).
+		Scan(&firstFP, &firstDup); err != nil {
+		t.Fatalf("baca laporan pertama: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT content_fingerprint, possible_duplicate_of FROM reports WHERE id = $1`, secondID).
+		Scan(&secondFP, &secondDup); err != nil {
+		t.Fatalf("baca laporan kedua: %v", err)
+	}
+	if len(firstFP) != 64 || firstFP != secondFP {
+		t.Errorf("fingerprint tidak sama: %q vs %q", firstFP, secondFP)
+	}
+	if firstDup != nil {
+		t.Errorf("laporan pertama ditandai duplikat padahal belum ada laporan lain: %d", *firstDup)
+	}
+	if secondDup == nil || *secondDup != firstID {
+		t.Errorf("possible_duplicate_of laporan kedua = %v, ingin %d", secondDup, firstID)
+	}
+
+	var auditDup bool
+	if err := pool.QueryRow(ctx, `
+		SELECT COALESCE((detail->>'possible_duplicate')::boolean, false)
+		FROM audit_logs
+		WHERE action = 'REPORT_SUBMITTED' AND entity = 'report' AND entity_id = $1
+		ORDER BY id DESC LIMIT 1`, secondID).Scan(&auditDup); err != nil {
+		t.Fatalf("baca audit duplikat: %v", err)
+	}
+	if !auditDup {
+		t.Error("audit laporan kedua tidak menandai possible_duplicate")
+	}
+
+	// Isi berbeda tidak ditandai duplikat.
+	changed := validRequest()
+	changed.Incidents[0].Description = "Kejadian uji (berbeda)"
+	_, thirdID := submit(changed)
+	var thirdDup *int64
+	if err := pool.QueryRow(ctx,
+		`SELECT possible_duplicate_of FROM reports WHERE id = $1`, thirdID).Scan(&thirdDup); err != nil {
+		t.Fatalf("baca laporan ketiga: %v", err)
+	}
+	if thirdDup != nil {
+		t.Errorf("laporan berbeda ditandai duplikat: %d", *thirdDup)
+	}
+
+	// Di luar jendela waktu deteksi tidak ditandai duplikat.
+	if _, err := pool.Exec(ctx, `
+		UPDATE reports SET created_at = now() - interval '73 hours'
+		WHERE id = ANY($1)`, []int64{firstID, secondID}); err != nil {
+		t.Fatalf("geser created_at: %v", err)
+	}
+	_, fourthID := submit(validRequest())
+	var fourthDup *int64
+	if err := pool.QueryRow(ctx,
+		`SELECT possible_duplicate_of FROM reports WHERE id = $1`, fourthID).Scan(&fourthDup); err != nil {
+		t.Fatalf("baca laporan keempat: %v", err)
+	}
+	if fourthDup != nil {
+		t.Errorf("laporan di luar jendela waktu ditandai duplikat: %d", *fourthDup)
+	}
+}

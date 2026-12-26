@@ -42,15 +42,16 @@ type DecisionSummary struct {
 // SatgasListItem adalah proyeksi daftar kasus untuk Satgas. Tidak memuat data
 // pelapor maupun pihak lain.
 type SatgasListItem struct {
-	ID             int64         `json:"id"`
-	CaseNumber     string        `json:"case_number"`
-	ViolationTypes []string      `json:"violation_types"`
-	Channel        string        `json:"channel"`
-	Status         string        `json:"status"`
-	CaseCondition  *string       `json:"case_condition"`
-	AssignedTo     *Assignee     `json:"assigned_to"`
-	Deadline       *DeadlineView `json:"deadline"`
-	CreatedAt      time.Time     `json:"created_at"`
+	ID                  int64         `json:"id"`
+	CaseNumber          string        `json:"case_number"`
+	ViolationTypes      []string      `json:"violation_types"`
+	Channel             string        `json:"channel"`
+	Status              string        `json:"status"`
+	CaseCondition       *string       `json:"case_condition"`
+	AssignedTo          *Assignee     `json:"assigned_to"`
+	Deadline            *DeadlineView `json:"deadline"`
+	PossibleDuplicateOf *string       `json:"possible_duplicate_of,omitempty"`
+	CreatedAt           time.Time     `json:"created_at"`
 }
 
 // OfficialListItem adalah proyeksi daftar kasus untuk Pejabat. Tidak boleh
@@ -237,6 +238,7 @@ type SatgasDetail struct {
 	CreatedAt             time.Time               `json:"created_at"`
 	UpdatedAt             time.Time               `json:"updated_at"`
 	Deadline              *DeadlineView           `json:"deadline"`
+	PossibleDuplicateOf   *string                 `json:"possible_duplicate_of,omitempty"`
 	ViolationTypes        []string                `json:"violation_types"`
 	LegalBasis            []LegalBasisView        `json:"legal_basis"`
 	EvidenceLinks         []EvidenceLinkView      `json:"evidence_links"`

@@ -37,6 +37,9 @@ type Options struct {
 	PinLockMinutes int // lama kunci PIN; default 15
 	ReviewDueDays  int // tenggat penelaahan untuk state machine
 	ExamDueDays    int // tenggat pemeriksaan untuk state machine
+	// DupeWindowHours adalah jendela waktu (jam) untuk menandai laporan baru
+	// sebagai kemungkinan duplikat dari laporan ber-fingerprint sama; default 72.
+	DupeWindowHours int
 }
 
 // Result adalah respons 201 berisi tiket dan PIN. PIN hanya diberikan sekali.
@@ -47,22 +50,24 @@ type Result struct {
 
 // Service mengelola pengiriman laporan portal, cek status, dan pelengkapan.
 type Service struct {
-	pool           *pgxpool.Pool
-	evidence       *evidence.Service
-	auditor        *audit.Service
-	notifier       *notification.Service
-	logger         *slog.Logger
-	flow           *workflow.Service
-	bcryptCost     int
-	pinMaxAttempts int
-	pinLockMinutes int
-	dummyPinHash   []byte
-	now            func() time.Time
+	pool            *pgxpool.Pool
+	evidence        *evidence.Service
+	auditor         *audit.Service
+	notifier        *notification.Service
+	logger          *slog.Logger
+	flow            *workflow.Service
+	bcryptCost      int
+	pinMaxAttempts  int
+	pinLockMinutes  int
+	dupeWindowHours int
+	dummyPinHash    []byte
+	now             func() time.Time
 }
 
 const (
-	defaultPinMaxAttempts = 5
-	defaultPinLockMinutes = 15
+	defaultPinMaxAttempts  = 5
+	defaultPinLockMinutes  = 15
+	defaultDupeWindowHours = 72
 )
 
 // NewService membuat layanan pelaporan. auditor/notifier/logger boleh nil agar
@@ -91,6 +96,9 @@ func NewService(
 	if opts.PinLockMinutes <= 0 {
 		opts.PinLockMinutes = defaultPinLockMinutes
 	}
+	if opts.DupeWindowHours <= 0 {
+		opts.DupeWindowHours = defaultDupeWindowHours
+	}
 
 	// Hash dummy membuat waktu respons tiket tidak dikenal setara dengan PIN
 	// salah pada tiket yang ada.
@@ -100,17 +108,18 @@ func NewService(
 	}
 
 	return &Service{
-		pool:           pool,
-		evidence:       evidenceSvc,
-		auditor:        auditor,
-		notifier:       notifier,
-		logger:         logger,
-		flow:           workflow.NewService(auditor, workflow.Options{ReviewDueDays: opts.ReviewDueDays, ExamDueDays: opts.ExamDueDays}),
-		bcryptCost:     cost,
-		pinMaxAttempts: opts.PinMaxAttempts,
-		pinLockMinutes: opts.PinLockMinutes,
-		dummyPinHash:   dummy,
-		now:            time.Now,
+		pool:            pool,
+		evidence:        evidenceSvc,
+		auditor:         auditor,
+		notifier:        notifier,
+		logger:          logger,
+		flow:            workflow.NewService(auditor, workflow.Options{ReviewDueDays: opts.ReviewDueDays, ExamDueDays: opts.ExamDueDays}),
+		bcryptCost:      cost,
+		pinMaxAttempts:  opts.PinMaxAttempts,
+		pinLockMinutes:  opts.PinLockMinutes,
+		dupeWindowHours: opts.DupeWindowHours,
+		dummyPinHash:    dummy,
+		now:             time.Now,
 	}
 }
 
@@ -125,6 +134,9 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest, files []*multip
 	if appErr != nil {
 		return Result{}, appErr
 	}
+	// Fingerprint isi laporan dihitung sekali; dipakai untuk menandai
+	// kemungkinan duplikat tanpa memindai seluruh tabel (lihat insert).
+	fingerprint := Fingerprint(sub)
 
 	validated, err := s.evidence.Validate(files)
 	if err != nil {
@@ -158,7 +170,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest, files []*multip
 				return Result{}, err
 			}
 		}
-		reportID, err = s.insert(ctx, sub, ticket, pinHash, stored, ip)
+		reportID, err = s.insert(ctx, sub, fingerprint, ticket, pinHash, stored, ip)
 		if errors.Is(err, errTicketCollision) {
 			continue
 		}
@@ -199,10 +211,40 @@ func (s *Service) newCredentials() (ticket, pin, pinHash string, err error) {
 
 // insert menulis laporan lengkap dalam satu transaksi. Mengembalikan
 // errTicketCollision bila case_number sudah dipakai.
-func (s *Service) insert(ctx context.Context, sub Submission, caseNumber, pinHash string, stored []evidence.Stored, ip string) (int64, error) {
+//
+// Sebelum menulis, laporan diperiksa terhadap laporan lain ber-fingerprint
+// sama dalam jendela waktu duplikasi (point lookup lewat
+// idx_reports_fingerprint, bukan pemindaian tabel). Bila ada, id laporan asal
+// disimpan di possible_duplicate_of untuk ditelaah PJ; laporan tetap disimpan
+// dan pelapor tetap menerima tiket baru.
+func (s *Service) insert(ctx context.Context, sub Submission, fingerprint, caseNumber, pinHash string, stored []evidence.Stored, ip string) (int64, error) {
 	var reportID int64
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		id, err := insertReport(ctx, tx, sub, caseNumber, pinHash)
+		// Serialisasi resubmit identik yang nyaris bersamaan (mis. dobel-klik)
+		// tanpa mengunci laporan ber-fingerprint lain.
+		if _, err := tx.Exec(ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fingerprint); err != nil {
+			return fmt.Errorf("report: kunci deduplikasi: %w", err)
+		}
+
+		var dupID *int64
+		var dup int64
+		dupErr := tx.QueryRow(ctx, `
+			SELECT id FROM reports
+			WHERE content_fingerprint = $1
+			  AND created_at >= now() - make_interval(hours => $2)
+			ORDER BY created_at DESC
+			LIMIT 1`, fingerprint, s.dupeWindowHours).Scan(&dup)
+		switch {
+		case dupErr == nil:
+			dupID = &dup
+		case errors.Is(dupErr, pgx.ErrNoRows):
+			// tidak ada duplikat dalam jendela waktu
+		default:
+			return fmt.Errorf("report: cek duplikat: %w", dupErr)
+		}
+
+		id, err := insertReport(ctx, tx, sub, caseNumber, pinHash, fingerprint, dupID)
 		if err != nil {
 			return err
 		}
@@ -251,6 +293,9 @@ func (s *Service) insert(ctx context.Context, sub Submission, caseNumber, pinHas
 				"incidents":      len(sub.Incidents),
 				"evidence_links": len(sub.EvidenceLinks),
 				"witnesses":      len(sub.Witnesses),
+				// Hanya penanda boolean; tidak membocorkan isi laporan atau
+				// laporan asal ke log audit.
+				"possible_duplicate": dupID != nil,
 			},
 		})
 	})
@@ -264,12 +309,13 @@ const insertReportSQL = `
 	INSERT INTO reports
 		(case_number, pin_hash, channel, status, reporter_is_victim,
 		 additional_description, reported_elsewhere, reported_to,
-		 expectation, consent_at, consent_text_version)
-	VALUES ($1, $2, 'PORTAL', 'DILAPORKAN', $3, $4, $5, $6, $7, now(), $8)
+		 expectation, consent_at, consent_text_version,
+		 content_fingerprint, possible_duplicate_of)
+	VALUES ($1, $2, 'PORTAL', 'DILAPORKAN', $3, $4, $5, $6, $7, now(), $8, $9, $10)
 	ON CONFLICT (case_number) DO NOTHING
 	RETURNING id`
 
-func insertReport(ctx context.Context, tx pgx.Tx, sub Submission, caseNumber, pinHash string) (int64, error) {
+func insertReport(ctx context.Context, tx pgx.Tx, sub Submission, caseNumber, pinHash, fingerprint string, possibleDuplicateOf *int64) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, insertReportSQL,
 		caseNumber,
@@ -280,6 +326,8 @@ func insertReport(ctx context.Context, tx pgx.Tx, sub Submission, caseNumber, pi
 		nullIfEmpty(sub.ReportedTo),
 		nullIfEmpty(sub.Expectation),
 		sub.ConsentTextVersion,
+		fingerprint,
+		possibleDuplicateOf,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errTicketCollision
