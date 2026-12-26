@@ -68,7 +68,7 @@ func (h *MinutesHandler) Preview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(pdf)
+	_, _ = w.Write(pdf) //nolint:gosec // G705: PDF dibangkitkan server, dikirim sebagai application/pdf + nosniff
 }
 
 // Save menangani POST /api/cases/{id}/minutes: PDF disimpan sebagai berkas

@@ -232,7 +232,7 @@ func loadPNG(name string, raw []byte) (*pdfImage, error) {
 			r, g, b, a := img.At(x, y).RGBA()
 			// RGBA() mengembalikan nilai premultiplied 16-bit.
 			white := 0xffff - a
-			rgb = append(rgb, byte((r+white)>>8), byte((g+white)>>8), byte((b+white)>>8))
+			rgb = append(rgb, byte(((r+white)>>8)&0xff), byte(((g+white)>>8)&0xff), byte(((b+white)>>8)&0xff))
 		}
 	}
 	data, err := deflate(rgb)
