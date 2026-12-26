@@ -28,30 +28,34 @@ SELECT r.id, r.case_number, r.channel, r.status, r.case_condition,
        ), '{}'::text[]) AS violation_types,
        c.result, c.submission_status, c.submitted_at,
        d.decision_type, d.decided_at,
+       r.possible_duplicate_of, dup.case_number AS duplicate_of_number,
        COUNT(*) OVER() AS total
 FROM reports r
 LEFT JOIN users u ON u.id = r.assigned_to
 LEFT JOIN conclusions c ON c.report_id = r.id
-LEFT JOIN decisions d ON d.report_id = r.id`
+LEFT JOIN decisions d ON d.report_id = r.id
+LEFT JOIN reports dup ON dup.id = r.possible_duplicate_of`
 
 type listRow struct {
-	ID               int64
-	CaseNumber       string
-	Channel          string
-	Status           string
-	CaseCondition    *string
-	AssignedID       *int64
-	AssignedName     *string
-	ReviewDueAt      *time.Time
-	ExamDueAt        *time.Time
-	CreatedAt        time.Time
-	ViolationTypes   []string
-	ConclusionResult *string
-	ConclusionStatus *string
-	SubmittedAt      *time.Time
-	DecisionType     *string
-	DecidedAt        *time.Time
-	Total            int64
+	ID                  int64
+	CaseNumber          string
+	Channel             string
+	Status              string
+	CaseCondition       *string
+	AssignedID          *int64
+	AssignedName        *string
+	ReviewDueAt         *time.Time
+	ExamDueAt           *time.Time
+	CreatedAt           time.Time
+	ViolationTypes      []string
+	ConclusionResult    *string
+	ConclusionStatus    *string
+	SubmittedAt         *time.Time
+	DecisionType        *string
+	DecidedAt           *time.Time
+	PossibleDuplicateOf *int64
+	DuplicateOfNumber   *string
+	Total               int64
 }
 
 // accessInfo adalah data minimum untuk memutuskan boleh-tidaknya membaca
@@ -107,11 +111,13 @@ SELECT r.id, r.case_number, r.channel, COALESCE(r.referral_unit, ''),
            FROM report_violations rv
            WHERE rv.report_id = r.id
        ), '{}'::text[]) AS violation_types,
-       c.result, c.submission_status, c.summary, c.submitted_at
+       c.result, c.submission_status, c.summary, c.submitted_at,
+       dup.case_number AS duplicate_of_number
 FROM reports r
 LEFT JOIN users u ON u.id = r.assigned_to
 LEFT JOIN users eu ON eu.id = r.entered_by
 LEFT JOIN conclusions c ON c.report_id = r.id
+LEFT JOIN reports dup ON dup.id = r.possible_duplicate_of
 WHERE r.id = $1`
 
 type satgasDetailRow struct {
@@ -145,6 +151,7 @@ type satgasDetailRow struct {
 	ConclusionStatus      *string
 	ConclusionSummary     *string
 	SubmittedAt           *time.Time
+	DuplicateOfNumber     *string
 }
 
 func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, access accessInfo) (*SatgasDetail, error) {
@@ -180,6 +187,7 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 		&row.ConclusionStatus,
 		&row.ConclusionSummary,
 		&row.SubmittedAt,
+		&row.DuplicateOfNumber,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, httpx.ErrNotFound()
@@ -213,6 +221,7 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 		CreatedAt:             row.CreatedAt,
 		UpdatedAt:             row.UpdatedAt,
 		Deadline:              s.deadlineView(row.Status, row.ReviewDueAt, row.ExamDueAt),
+		PossibleDuplicateOf:   row.DuplicateOfNumber,
 		ViolationTypes:        nonNilStrings(row.ViolationTypes),
 		Conclusion:            conclusionSummary(row.ConclusionResult, row.ConclusionStatus, row.SubmittedAt),
 	}
