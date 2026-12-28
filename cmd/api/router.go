@@ -43,7 +43,10 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 
 	resolver := httpx.NewClientIPResolver(cfg.TrustedProxyCIDRs)
-	isProd := cfg.AppEnv == "production" || cfg.AppEnv == "prod"
+	// Normalisasi lewat config.IsProductionEnv agar varian APP_ENV seperti
+	// "Production" atau " prod" tetap mengaktifkan header keamanan (HSTS);
+	// perbandingan string mentah bisa melewatkan header di produksi (SEC-24).
+	isProd := config.IsProductionEnv(cfg.AppEnv)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler(deps.Pool))

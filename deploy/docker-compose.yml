@@ -7,7 +7,8 @@ services:
       POSTGRES_DB: ppkpt
       APP_DB_PASSWORD: ${APP_DB_PASSWORD}
     ports:
-      - "5432:5432"
+      # SEC-24: hanya loopback; jangan ekspos DB ke interface/jaringan lain.
+      - "127.0.0.1:5432:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -23,16 +24,18 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      # SEC-24: hanya loopback; bucket bukti & console tidak diexpos ke luar.
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - silodata:/data
 
   mailpit:
     image: axllent/mailpit
     ports:
-      - "1025:1025"   # SMTP (dipakai app)
-      - "8025:8025"   # Web UI
+      # SEC-24: hanya loopback; Mailpit adalah alat dev, bukan untuk produksi.
+      - "127.0.0.1:1025:1025"   # SMTP (dipakai app)
+      - "127.0.0.1:8025:8025"   # Web UI
 
   # Pemindaian antivirus unggahan bukti (SEC-15). Opt-in lewat profil "av"
   # karena RAM ±1–1,5 GB (signature DB dimuat ke memori); nyalakan dengan
@@ -41,7 +44,8 @@ services:
     image: docker.io/clamav/clamav:latest
     profiles: ["av"]
     ports:
-      - "3310:3310"
+      # SEC-24: hanya loopback, konsisten dengan layanan pendukung lain.
+      - "127.0.0.1:3310:3310"
     healthcheck:
       test: ["CMD", "clamdcheck.sh"]
       interval: 15s

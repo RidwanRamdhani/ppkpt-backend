@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -31,24 +30,30 @@ func (f *fakeCreator) CreateUser(_ context.Context, in auth.CreateUserInput) (*a
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
 func TestPlan_TanpaEnvDanTanpaDemo(t *testing.T) {
-	a, err := plan(env(nil), false)
+	a, demoPW, err := plan(env(nil), false)
 	if err != nil || len(a) != 0 {
 		t.Fatalf("plan kosong = %v, %v", a, err)
 	}
+	if demoPW != "" {
+		t.Fatalf("password demo harus kosong tanpa -demo, dapat %q", demoPW)
+	}
 	var out, errb bytes.Buffer
-	if code := seed(context.Background(), &fakeCreator{}, a, &out, &errb); code != exitOK || !strings.Contains(out.String(), "Tidak ada akun") {
+	if _, code := seed(context.Background(), &fakeCreator{}, a, &out, &errb); code != exitOK || !strings.Contains(out.String(), "Tidak ada akun") {
 		t.Fatalf("seed kosong: %d %s", code, out.String())
 	}
 }
 
 func TestPlan_AkunAwalDariEnv(t *testing.T) {
-	a, err := plan(env(map[string]string{ //nolint:gosec // kredensial akun uji
+	a, demoPW, err := plan(env(map[string]string{ //nolint:gosec // kredensial akun uji
 		"SEED_SATGAS_USERNAME": "satgas.utama", "SEED_SATGAS_EMAIL": "satgas@kampus.ac.id", "SEED_SATGAS_NAME": "Ketua",
 		"SEED_PEJABAT_USERNAME": "rektor", "SEED_PEJABAT_EMAIL": "rektor@kampus.ac.id", "SEED_PEJABAT_PASSWORD": "Sandi-Rektor-123",
 		"SEED_DEMO_PASSWORD": "tidak-dipakai-tanpa-demo",
 	}), false)
 	if err != nil || len(a) != 2 {
 		t.Fatalf("plan = %v, %v", a, err)
+	}
+	if demoPW != "" {
+		t.Fatalf("password demo harus kosong tanpa -demo, dapat %q", demoPW)
 	}
 	s, p := a[0], a[1]
 	if s.in.Role != auth.RoleSatgas || s.in.Name != "Ketua" || !s.generated || auth.ValidatePassword(s.in.Password) != nil || !s.in.MustChangePassword {
@@ -59,41 +64,54 @@ func TestPlan_AkunAwalDariEnv(t *testing.T) {
 	}
 
 	// Grup tanpa email dilewati.
-	a, _ = plan(env(map[string]string{"SEED_SATGAS_USERNAME": "x"}), false)
+	a, _, _ = plan(env(map[string]string{"SEED_SATGAS_USERNAME": "x"}), false)
 	if len(a) != 0 {
 		t.Fatal("grup tanpa email harus dilewati")
 	}
 }
 
 func TestPlan_Demo(t *testing.T) {
-	a, err := plan(env(nil), true)
+	a, demoPW, err := plan(env(nil), true)
 	if err != nil || len(a) != 5 {
 		t.Fatalf("plan demo = %d, %v", len(a), err)
 	}
+	if demoPW == "" {
+		t.Fatal("SEED_DEMO_PASSWORD kosong harus menghasilkan password acak yang dilaporkan")
+	}
+	if auth.ValidatePassword(demoPW) != nil {
+		t.Fatal("password demo acak harus lolos kebijakan agar akun demo bisa dibuat")
+	}
 	for _, x := range a {
-		if x.in.MustChangePassword || x.in.Password != defaultDemoPassword || !strings.HasSuffix(x.in.Email, "@demo.ppkpt.local") || x.generated {
+		if x.in.MustChangePassword || x.in.Password != demoPW || !strings.HasSuffix(x.in.Email, "@demo.ppkpt.local") || x.generated {
 			t.Fatalf("akun demo salah: %+v", x)
 		}
 	}
-	if auth.ValidatePassword(defaultDemoPassword) != nil {
-		t.Fatal("password demo bawaan harus lolos kebijakan agar akun demo bisa dibuat")
+	// Password demo dari env dipakai apa adanya dan tidak dilaporkan sebagai acak.
+	a, demoPW, _ = plan(env(map[string]string{"SEED_DEMO_PASSWORD": "Demo-Lain-2026"}), true) //nolint:gosec // kredensial uji
+	if a[0].in.Password != "Demo-Lain-2026" || demoPW != "" {
+		t.Fatal("SEED_DEMO_PASSWORD tidak dipakai / tetap dilaporkan sebagai acak")
 	}
-	a, _ = plan(env(map[string]string{"SEED_DEMO_PASSWORD": "Demo-Lain-2026"}), true) //nolint:gosec // kredensial uji
-	if a[0].in.Password != "Demo-Lain-2026" {
-		t.Fatal("SEED_DEMO_PASSWORD tidak dipakai")
+	// Dua pemanggilan tanpa env harus menghasilkan password berbeda (acak, bukan konstanta).
+	_, pw1, _ := plan(env(nil), true)
+	_, pw2, _ := plan(env(nil), true)
+	if pw1 == "" || pw2 == "" || pw1 == pw2 {
+		t.Fatalf("password demo harus acak per pemanggilan: %q vs %q", pw1, pw2)
 	}
 }
 
 func TestSeed_IdempotenDanMelaporkanGalat(t *testing.T) {
-	accts, _ := plan(env(nil), true)
+	accts, _, _ := plan(env(nil), true)
 	valErr := httpx.ErrValidation("Data akun tidak valid.")
 	valErr.Fields = map[string]string{"password": "lemah"}
 	f := &fakeCreator{existing: map[string]bool{"satgas.a": true}, fail: map[string]error{"satgas.c": valErr}}
 	var out, errb bytes.Buffer
 
-	code := seed(context.Background(), f, accts, &out, &errb)
+	created, code := seed(context.Background(), f, accts, &out, &errb)
 	if code != exitFailure {
 		t.Fatalf("exit %d, mau %d karena satu akun gagal", code, exitFailure)
+	}
+	if len(created) != 3 {
+		t.Fatalf("dibuat (dilaporkan seed) %d akun, mau 3", len(created))
 	}
 	if !strings.Contains(out.String(), "Dilewati (sudah ada): satgas.a") {
 		t.Fatalf("akun yang ada harus dilewati: %s", out.String())
@@ -105,16 +123,21 @@ func TestSeed_IdempotenDanMelaporkanGalat(t *testing.T) {
 		t.Fatalf("detail field harus tampil: %s", errb.String())
 	}
 
-	// Dijalankan ulang tanpa galat buatan: semua sudah ada -> sukses.
+	// Dijalankan ulang tanpa galat buatan: semua sudah ada -> sukses, tanpa
+	// akun baru yang dibuat.
 	f2 := &fakeCreator{existing: map[string]bool{"satgas.a": true, "satgas.b": true, "satgas.c": true, "pejabat.a": true, "admin.a": true}}
 	out.Reset()
-	if code := seed(context.Background(), f2, accts, &out, &errb); code != exitOK || strings.Count(out.String(), "Dilewati") != 5 {
+	created, code = seed(context.Background(), f2, accts, &out, &errb)
+	if code != exitOK || strings.Count(out.String(), "Dilewati") != 5 {
 		t.Fatalf("seed ulang: %d %s", code, out.String())
+	}
+	if len(created) != 0 {
+		t.Fatalf("seed ulang tidak boleh melaporkan akun dibuat: %d", len(created))
 	}
 }
 
 func TestSeed_PasswordAcakHanyaDicetakBilaDibuat(t *testing.T) {
-	accts, _ := plan(env(map[string]string{"SEED_SATGAS_USERNAME": "satgas.utama", "SEED_SATGAS_EMAIL": "s@kampus.ac.id"}), false)
+	accts, _, _ := plan(env(map[string]string{"SEED_SATGAS_USERNAME": "satgas.utama", "SEED_SATGAS_EMAIL": "s@kampus.ac.id"}), false)
 	var out, errb bytes.Buffer
 	seed(context.Background(), &fakeCreator{}, accts, &out, &errb)
 	if !strings.Contains(out.String(), accts[0].in.Password) {
@@ -124,14 +147,5 @@ func TestSeed_PasswordAcakHanyaDicetakBilaDibuat(t *testing.T) {
 	seed(context.Background(), &fakeCreator{existing: map[string]bool{"satgas.utama": true}}, accts, &out, &errb)
 	if strings.Contains(out.String(), accts[0].in.Password) {
 		t.Fatal("password tidak boleh dicetak bila akun dilewati")
-	}
-	_ = errors.New
-}
-
-func TestIsProduction(t *testing.T) {
-	for env, want := range map[string]bool{"production": true, "PROD": true, "prod": true, "dev": false, "staging": false, "": false} {
-		if isProduction(env) != want {
-			t.Errorf("isProduction(%q) != %v", env, want)
-		}
 	}
 }
