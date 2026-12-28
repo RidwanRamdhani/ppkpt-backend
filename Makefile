@@ -44,7 +44,8 @@ provision:
 seed:
 	$(GO) run ./cmd/seed
 
-# Tambah akun demo (Satgas A/B/C, Pejabat A). Ditolak bila APP_ENV=production.
+# Tambah akun demo (Satgas A/B/C, Pejabat A, Admin A). Ditolak bila APP_ENV
+# production. Password: SEED_DEMO_PASSWORD, atau dibuat acak (tampil sekali).
 seed-demo:
 	$(GO) run ./cmd/seed -demo
 

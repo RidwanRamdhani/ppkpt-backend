@@ -11,9 +11,11 @@
 // password saat login pertama.
 //
 // Dengan -demo (hanya di luar production) dibuat juga akun demo untuk
-// pengembangan dan demonstrasi (Satgas A/B/C dan Pejabat A) yang tidak
-// diwajibkan mengganti password. Password demo: SEED_DEMO_PASSWORD, atau nilai
-// bawaan di bawah. Jangan pernah dipakai dengan data nyata.
+// pengembangan dan demonstrasi (Satgas A/B/C, Pejabat A, dan Admin A) yang
+// tidak diwajibkan mengganti password. Password demo: SEED_DEMO_PASSWORD; bila
+// kosong, dibuat acak dan ditampilkan sekali (tidak ada nilai bawaan yang
+// tertanam di kode agar lolos pemindaian secret). Jangan pernah dipakai dengan
+// data nyata.
 //
 // Dengan -cases N (hanya di luar production) dibuat N kasus dummy untuk
 // dashboard dan uji beban, tanpa berkas bukti. -reset-cases menghapus kasus
@@ -46,10 +48,6 @@ const (
 	connectTimeout = 15 * time.Second
 	opTimeout      = 60 * time.Second
 	casesTimeout   = 10 * time.Minute
-
-	// defaultDemoPassword hanya dipakai bila SEED_DEMO_PASSWORD kosong dan
-	// -demo aktif di lingkungan non-production.
-	defaultDemoPassword = "Demo-Sandi-2026" //nolint:gosec // hanya akun demo non-production
 
 	exitOK      = 0
 	exitFailure = 1
@@ -94,16 +92,16 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		say(stderr, "konfigurasi tidak valid:", err)
 		return exitFailure
 	}
-	if *demo && isProduction(cfg.AppEnv) {
+	if *demo && config.IsProductionEnv(cfg.AppEnv) {
 		say(stderr, "-demo ditolak: APP_ENV production tidak boleh memakai akun demo")
 		return exitFailure
 	}
-	if isProduction(cfg.AppEnv) && (*cases > 0 || *resetCases) {
+	if config.IsProductionEnv(cfg.AppEnv) && (*cases > 0 || *resetCases) {
 		say(stderr, "-cases dan -reset-cases ditolak: APP_ENV production tidak boleh memakai data dummy")
 		return exitFailure
 	}
 
-	accounts, err := plan(getenv, *demo)
+	accounts, demoPassword, err := plan(getenv, *demo)
 	if err != nil {
 		say(stderr, "gagal menyiapkan daftar akun:", err)
 		return exitFailure
@@ -133,8 +131,20 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 			say(stderr, "gagal menyiapkan layanan autentikasi:", err)
 			return exitFailure
 		}
-		if seed(ctx, svc, accounts, stdout, stderr) != exitOK {
+		created, seedCode := seed(ctx, svc, accounts, stdout, stderr)
+		if seedCode != exitOK {
 			code = exitFailure
+		}
+		// Password demo acak hanya relevan bila ada akun demo yang benar-benar
+		// dibuat; kalau semua sudah ada (dilewati), password lama tetap
+		// berlaku dan mencetak nilai acak yang tidak dipakai hanya menyesatkan.
+		if demoPassword != "" {
+			for _, a := range created {
+				if a.in.Source == source+"-demo" {
+					sayf(stdout, "Password akun demo (dibuat acak, tampil sekali): %s\n", demoPassword)
+					break
+				}
+			}
 		}
 	} else if *cases == 0 && !*resetCases {
 		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_/SEED_PEJABAT_/SEED_ADMIN_ (USERNAME+EMAIL), atau pakai -demo.")
@@ -159,13 +169,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	return code
 }
 
-func isProduction(env string) bool {
-	e := strings.ToLower(env)
-	return e == "production" || e == "prod"
-}
-
-// plan menyusun daftar akun yang akan dibuat dari environment.
-func plan(getenv func(string) string, demo bool) ([]account, error) {
+// plan menyusun daftar akun yang akan dibuat dari environment. Nilai balik
+// kedua berisi password demo yang dibuat acak (kosong bila SEED_DEMO_PASSWORD
+// diisi atau -demo tidak aktif) agar dipanggil sekali saja di output.
+func plan(getenv func(string) string, demo bool) ([]account, string, error) {
 	var out []account
 	for _, g := range []struct{ prefix, role, defName string }{
 		{"SEED_SATGAS_", auth.RoleSatgas, "Satgas PPKPT"},
@@ -184,7 +191,7 @@ func plan(getenv func(string) string, demo bool) ([]account, error) {
 		if password == "" {
 			p, err := auth.GeneratePassword()
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			password, generated = p, true
 		}
@@ -195,10 +202,16 @@ func plan(getenv func(string) string, demo bool) ([]account, error) {
 		})
 	}
 
+	demoPassword := ""
 	if demo {
 		pw := getenv("SEED_DEMO_PASSWORD")
 		if pw == "" {
-			pw = defaultDemoPassword
+			p, err := auth.GeneratePassword()
+			if err != nil {
+				return nil, "", err
+			}
+			pw = p
+			demoPassword = p
 		}
 		for _, d := range []struct{ name, username, role string }{
 			{"Satgas A", "satgas.a", auth.RoleSatgas},
@@ -213,17 +226,20 @@ func plan(getenv func(string) string, demo bool) ([]account, error) {
 			}})
 		}
 	}
-	return out, nil
+	return out, demoPassword, nil
 }
 
 // seed membuat tiap akun. Akun yang sudah ada dilewati; galat lain membuat
-// exit code 1 tetapi akun lain tetap diproses.
-func seed(ctx context.Context, svc accountCreator, accounts []account, stdout, stderr io.Writer) int {
+// exit code 1 tetapi akun lain tetap diproses. Mengembalikan akun yang
+// benar-benar dibuat agar pemanggil tahu kapan password acak benar-benar
+// dipakai (mis. password demo hanya dicetak bila ada akun demo baru).
+func seed(ctx context.Context, svc accountCreator, accounts []account, stdout, stderr io.Writer) ([]account, int) {
 	if len(accounts) == 0 {
 		say(stdout, "Tidak ada akun untuk dibuat: isi SEED_SATGAS_/SEED_PEJABAT_/SEED_ADMIN_ (USERNAME+EMAIL), atau pakai -demo.")
-		return exitOK
+		return nil, exitOK
 	}
 	code := exitOK
+	var created []account
 	for _, a := range accounts {
 		u, err := svc.CreateUser(ctx, a.in)
 		switch {
@@ -237,9 +253,10 @@ func seed(ctx context.Context, svc accountCreator, accounts []account, stdout, s
 			if a.generated {
 				sayf(stdout, "  Password sementara: %s (tampil sekali; wajib diganti saat login pertama)\n", a.in.Password)
 			}
+			created = append(created, a)
 		}
 	}
-	return code
+	return created, code
 }
 
 // describe menyertakan detail field pada galat validasi.
