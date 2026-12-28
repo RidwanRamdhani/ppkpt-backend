@@ -117,3 +117,80 @@ func TestLoad_MenolakEndpointStorageKosong(t *testing.T) {
 		t.Fatal("S3_ENDPOINT kosong harus ditolak")
 	}
 }
+
+func TestIsProductionEnv(t *testing.T) {
+	for env, want := range map[string]bool{
+		"production": true, " Production ": true, "PROD": true, "prod ": true, "\nprod": true,
+		"dev": false, "staging": false, "": false, "production-api": false, "productive": false,
+	} {
+		if got := IsProductionEnv(env); got != want {
+			t.Errorf("IsProductionEnv(%q) = %v, mau %v", env, got, want)
+		}
+	}
+}
+
+// setProdEnv menyiapkan konfigurasi produksi yang sudah aman; subtest cukup
+// mengubah satu variabel untuk memastikan validasi menolaknya.
+func setProdEnv(t *testing.T) {
+	t.Helper()
+	setRequiredEnv(t)
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("MFA_ENABLED", "true")
+	t.Setenv("MFA_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("DATABASE_URL", "postgres://ppkpt_app:app@db:5432/ppkpt?sslmode=require")
+	t.Setenv("COOKIE_SECURE", "true")
+	t.Setenv("S3_USE_SSL", "true")
+}
+
+func TestLoad_ProduksiKonfigurasiAmanLolos(t *testing.T) {
+	setProdEnv(t)
+	if _, err := Load(); err != nil {
+		t.Fatalf("konfigurasi produksi yang aman harus lolos: %v", err)
+	}
+}
+
+func TestLoad_ProduksiMenolakKonfigurasiLemah(t *testing.T) {
+	for name, mutate := range map[string]func(t *testing.T){
+		"COOKIE_SECURE=false": func(t *testing.T) { t.Setenv("COOKIE_SECURE", "false") },
+		"COOKIE_SECURE kosong": func(t *testing.T) { t.Setenv("COOKIE_SECURE", "") },
+		"S3_USE_SSL=false":    func(t *testing.T) { t.Setenv("S3_USE_SSL", "false") },
+		"sslmode=disable di DATABASE_URL": func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://ppkpt_app:app@db:5432/ppkpt?sslmode=disable")
+		},
+		"SSLMODE=DISABLE (huruf besar) di DATABASE_URL": func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://ppkpt_app:app@db:5432/ppkpt?SSLMode=Disable")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setProdEnv(t)
+			mutate(t)
+			if _, err := Load(); err == nil {
+				t.Fatal("konfigurasi produksi yang lemah harus ditolak saat start")
+			}
+		})
+	}
+}
+
+func TestLoad_DevMasihMengizinkanKonfigurasiLonggar(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("APP_ENV", "dev")
+	t.Setenv("MFA_ENABLED", "false")
+	t.Setenv("COOKIE_SECURE", "false")
+	t.Setenv("S3_USE_SSL", "false")
+	t.Setenv("DATABASE_URL", "postgres://ppkpt_app:app@localhost:5432/ppkpt?sslmode=disable")
+	if _, err := Load(); err != nil {
+		t.Fatalf("dev boleh memakai konfigurasi longgar: %v", err)
+	}
+}
+
+func TestLoad_DefaultHTTPAddrLoopback(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("HTTP_ADDR", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.HTTPAddr != "127.0.0.1:8080" {
+		t.Errorf("HTTPAddr default = %q, mau loopback 127.0.0.1:8080", cfg.HTTPAddr)
+	}
+}

@@ -97,7 +97,7 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		AppEnv:               appEnv,
-		HTTPAddr:             getenv("HTTP_ADDR", ":8080"),
+		HTTPAddr:             getenv("HTTP_ADDR", "127.0.0.1:8080"),
 		AppOrigin:            getenv("APP_ORIGIN", "http://localhost:3000"),
 		DatabaseURL:          os.Getenv("DATABASE_URL"),
 		CookieSecure:         getenvBool("COOKIE_SECURE", false),
@@ -112,7 +112,7 @@ func Load() (Config, error) {
 		MFA: MFA{
 			// Aman secara default di produksi, tetapi tetap bisa dimatikan
 			// untuk dev/test sesuai DECISIONS T15.
-			Enabled:       getenvBool("MFA_ENABLED", isProductionEnv(appEnv)),
+			Enabled:       getenvBool("MFA_ENABLED", IsProductionEnv(appEnv)),
 			Issuer:        getenv("MFA_ISSUER", "PPKPT"),
 			ChallengeTTL:  getenvInt("MFA_CHALLENGE_TTL_MINUTES", 5),
 			MaxAttempts:   getenvInt("MFA_MAX_ATTEMPTS", 5),
@@ -176,18 +176,36 @@ func Load() (Config, error) {
 		}
 		cfg.MFA.EncryptionKey = key
 	}
-	if isProductionEnv(appEnv) && !cfg.MFA.Enabled {
+	if IsProductionEnv(appEnv) && !cfg.MFA.Enabled {
 		return Config{}, fmt.Errorf("MFA_ENABLED wajib true di produksi")
 	}
 	if cfg.MFA.Enabled && len(cfg.MFA.EncryptionKey) == 0 {
 		return Config{}, fmt.Errorf("MFA_ENCRYPTION_KEY wajib diisi (32 byte base64) bila MFA_ENABLED=true")
 	}
 
+	// Validasi khusus produksi (SEC-24): aplikasi menolak start (fail-fast)
+	// ketika konfigurasi melemahkan enkripsi transport maupun cookie sesi.
+	if IsProductionEnv(appEnv) {
+		if !cfg.CookieSecure {
+			return Config{}, fmt.Errorf("COOKIE_SECURE wajib true di produksi (cookie sesi hanya lewat HTTPS)")
+		}
+		if !cfg.Storage.UseSSL {
+			return Config{}, fmt.Errorf("S3_USE_SSL wajib true di produksi (koneksi Silo/S3 harus TLS)")
+		}
+		if strings.Contains(strings.ToLower(cfg.DatabaseURL), "sslmode=disable") {
+			return Config{}, fmt.Errorf("sslmode=disable tidak boleh dipakai di DATABASE_URL produksi")
+		}
+	}
+
 	return cfg, nil
 }
 
-// isProductionEnv dipakai untuk default MFA_ENABLED yang aman.
-func isProductionEnv(env string) bool {
+// IsProductionEnv melaporkan apakah nilai env menandakan produksi. Perbandingan
+// dinormalisasi (huruf kecil, spasi dipangkas) sehingga varian seperti
+// "Production" atau " prod" dikenali sama. Dipakai untuk default aman
+// MFA_ENABLED, validasi konfigurasi produksi di Load, dan penanda HSTS di
+// router — pastikan semua pemeriksaan APP_ENV memakai fungsi ini.
+func IsProductionEnv(env string) bool {
 	e := strings.ToLower(strings.TrimSpace(env))
 	return e == "production" || e == "prod"
 }
