@@ -79,8 +79,19 @@ postman-run: postman-env
 lint:
 	golangci-lint run ./...
 
+# govulncheck source mode (v1.11.0) belum bisa memuat stdlib Go 1.27
+# (gagal type-check generic method di math/rand/v2), jadi pindai binary hasil
+# build dengan -mode=binary: tetap mencakup stdlib + modul yang tertaut.
+ifeq ($(OS),Windows_NT)
+RM_FILE := cmd /c del /f /q
+else
+RM_FILE := rm -f
+endif
+
 vuln:
-	govulncheck ./...
+	$(GO) build -o api-vulncheck.exe ./cmd/api
+	govulncheck -mode=binary api-vulncheck.exe
+	$(RM_FILE) api-vulncheck.exe
 
 # Gerbang keamanan Phase 12 (NFR-11): lint termasuk gosec + pemindaian CVE.
 security: lint vuln
