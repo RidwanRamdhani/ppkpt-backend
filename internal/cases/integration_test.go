@@ -946,6 +946,13 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		if detail.Reporter.Category != "MAHASISWA" {
 			t.Errorf("kategori pelapor seharusnya tetap ada: %q", detail.Reporter.Category)
 		}
+		if detail.Reporter.Faculty != "" || detail.Reporter.Program != "" {
+			t.Errorf("faculty/program pelapor masih terbaca saat disamarkan: %q / %q",
+				detail.Reporter.Faculty, detail.Reporter.Program)
+		}
+		if detail.Reporter.Institution != "Telkom University" {
+			t.Errorf("institusi pelapor seharusnya tetap ada: %q", detail.Reporter.Institution)
+		}
 		if detail.IsPJ {
 			t.Error("Satgas non-PJ tidak boleh ditandai PJ")
 		}
@@ -959,6 +966,9 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		}
 		if strings.Contains(string(raw), nik) {
 			t.Error("NIK pelapor rahasia tidak boleh muncul di respons")
+		}
+		if strings.Contains(string(raw), "FRI") || strings.Contains(string(raw), "Informatika") {
+			t.Error("faculty/program pelapor rahasia tidak boleh muncul di respons")
 		}
 	})
 
@@ -979,6 +989,10 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		}
 		if detail.Reporter.Category != "MAHASISWA" {
 			t.Errorf("kategori pelapor = %q, ingin MAHASISWA", detail.Reporter.Category)
+		}
+		if detail.Reporter.Faculty != "FRI" || detail.Reporter.Program != "Informatika" {
+			t.Errorf("PJ seharusnya melihat faculty/program lengkap: %q / %q",
+				detail.Reporter.Faculty, detail.Reporter.Program)
 		}
 		if !detail.IsPJ || !detail.CanVerify {
 			t.Errorf("flag PJ/verifikasi salah: is_pj=%v can_verify=%v", detail.IsPJ, detail.CanVerify)
