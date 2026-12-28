@@ -94,6 +94,12 @@ func newIntegrationEnv(t *testing.T) *integrationEnv {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := &fakeStore{}
+	// CLAMAV_TEST_ADDR opsional: bila diisi, seluruh unggahan uji melewati
+	// clamd sungguhan (mis. localhost:3310 dari `make up-av`).
+	var avScanner evidence.Scanner = evidence.NoopScanner{}
+	if addr := os.Getenv("CLAMAV_TEST_ADDR"); addr != "" {
+		avScanner = evidence.NewClamdScanner(addr, 10*time.Second)
+	}
 	env := &integrationEnv{
 		t:      t,
 		pool:   pool,
@@ -101,7 +107,7 @@ func newIntegrationEnv(t *testing.T) *integrationEnv {
 		prefix: prefix,
 		svc: review.NewService(
 			pool,
-			evidence.NewService(store, audit.NewService(), logger, evidence.Options{}),
+			evidence.NewService(store, audit.NewService(), logger, evidence.Options{Scanner: avScanner}),
 			audit.NewService(),
 			nil,
 			logger,
@@ -673,6 +679,104 @@ func TestIntegrasiSchedulerTenggat(t *testing.T) {
 	if got := e.auditCount(audit.ActionDeadlineWarningSent, approaching); got != 1 {
 		t.Fatalf("audit peringatan setelah run kedua = %d, ingin 1", got)
 	}
+}
+
+// TestUploadEvidence_MenolakBerkasTerinfeksiClamAV menguji deteksi AV
+// sungguhan: PDF valid (magic bytes asli) yang berisi string EICAR harus
+// ditolak oleh clamd, bukan oleh allowlist tipe berkas. Dilewati bila clamd
+// tidak tersedia (CLAMAV_TEST_ADDR kosong).
+func TestUploadEvidence_MenolakBerkasTerinfeksiClamAV(t *testing.T) {
+	if os.Getenv("CLAMAV_TEST_ADDR") == "" {
+		t.Skip("CLAMAV_TEST_ADDR kosong; jalankan clamd (make up-av) untuk tes ini")
+	}
+	e := newIntegrationEnv(t)
+	ctx := context.Background()
+
+	examDue := time.Now().In(deadline.Jakarta).AddDate(0, 0, 30)
+	reportID, _ := e.report(reportSeed{
+		suffix: "AV", status: "PENELAAHAN", assigned: &e.satgasA, examDue: &examDue,
+	})
+
+	var before int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM evidences WHERE report_id = $1`, reportID,
+	).Scan(&before); err != nil {
+		t.Fatalf("hitung evidence sebelum: %v", err)
+	}
+
+	eicar := "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+	file := multipartFileHeader(t, "berisi-eicar.pdf", pdfWithEICARStream(eicar))
+
+	_, err := e.svc.UploadEvidence(ctx, actorSatgas(e.satgasA), reportID, "BAI",
+		[]*multipart.FileHeader{file}, "203.0.113.10")
+	if err == nil {
+		t.Fatal("PDF valid berisi EICAR harus ditolak clamd")
+	}
+	appErrStatus(t, err, http.StatusUnprocessableEntity)
+	var appErr *httpx.AppError
+	if !errors.As(err, &appErr) || appErr.Message != "Berkas terdeteksi berbahaya dan ditolak." {
+		t.Fatalf("pesan error = %v", err)
+	}
+	if got := e.auditCount(audit.ActionEvidenceRejected, reportID); got != 1 {
+		t.Fatalf("audit EVIDENCE_REJECTED = %d, ingin 1", got)
+	}
+	var after int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM evidences WHERE report_id = $1`, reportID,
+	).Scan(&after); err != nil {
+		t.Fatalf("hitung evidence sesudah: %v", err)
+	}
+	if after != before {
+		t.Fatalf("jumlah evidence berubah %d -> %d", before, after)
+	}
+	if len(e.store.puts) != 0 {
+		t.Fatalf("berkas terinfeksi tidak boleh sampai ke storage: %v", e.store.puts)
+	}
+
+	// Kontrol positif: PDF bersih tetap diterima.
+	cleanPDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")
+	clean := multipartFileHeader(t, "bukti-bersih.pdf", cleanPDF)
+	upload, err := e.svc.UploadEvidence(ctx, actorSatgas(e.satgasA), reportID, "BAI",
+		[]*multipart.FileHeader{clean}, "203.0.113.10")
+	if err != nil {
+		t.Fatalf("PDF bersih harus diterima: %v", err)
+	}
+	if upload.Uploaded != 1 {
+		t.Fatalf("upload = %+v", upload)
+	}
+	if got := e.auditCount(audit.ActionEvidenceUploaded, reportID); got != 1 {
+		t.Fatalf("audit EVIDENCE_UPLOADED = %d, ingin 1", got)
+	}
+}
+
+// pdfWithEICARStream membangun PDF 1.4 valid (xref benar) dengan string EICAR
+// sebagai content stream halaman. ClamAV modern memakai signature berbasis
+// hash (Eicar-Test-Signature) sehingga EICAR harus menjadi stream tersendiri
+// agar terdeteksi sebagai Eicar-Signature; EICAR yang ditempel di luar objek
+// PDF tidak dikenali.
+func pdfWithEICARStream(eicar string) []byte {
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+		"<< /Length " + fmt.Sprint(len(eicar)) + " >>\nstream\n" + eicar + "\nendstream",
+	}
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 0, len(objects))
+	for i, obj := range objects {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	xrefPos := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n", len(objects)+1)
+	buf.WriteString("0000000000 65535 f \n")
+	for _, off := range offsets {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n",
+		len(objects)+1, xrefPos)
+	return buf.Bytes()
 }
 
 // multipartFileHeader membangun satu FileHeader multipart berisi berkas uji.

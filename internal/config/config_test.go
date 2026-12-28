@@ -88,6 +88,18 @@ func TestLoad_MemakaiDefaultRateLimitDanFallbackStorageDev(t *testing.T) {
 	}
 }
 
+func TestLoad_MembacaClamAVAddr(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("CLAMAV_ADDR", "  localhost:3310  ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ClamAVAddr != "localhost:3310" {
+		t.Errorf("ClamAVAddr = %q, mau %q", cfg.ClamAVAddr, "localhost:3310")
+	}
+}
+
 func TestLoad_MenolakDatabaseURLKosong(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("S3_ENDPOINT", "localhost:9000")

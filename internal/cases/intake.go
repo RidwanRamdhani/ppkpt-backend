@@ -60,8 +60,27 @@ func (s *Service) CreateManual(
 			return CreateResult{}, httpx.ErrInternal()
 		}
 		var err error
-		validated, err = s.evidence.Validate(files)
+		validated, err = s.evidence.Validate(ctx, files)
 		if err != nil {
+			var malware *evidence.MalwareError
+			if errors.As(err, &malware) {
+				if auditErr := s.audit.Log(ctx, s.pool, audit.Event{
+					ActorType: audit.ActorUser,
+					UserID:    &actor.UserID,
+					Action:    audit.ActionEvidenceRejected,
+					Entity:    "evidence",
+					IP:        ip,
+					Detail: map[string]any{
+						"file":      malware.FileName,
+						"signature": malware.Signature,
+						"engine":    "clamav",
+						"context":   "case_intake",
+					},
+				}); auditErr != nil {
+					s.logger.Error("cases: gagal mencatat audit penolakan berkas", "err", auditErr)
+				}
+				return CreateResult{}, evidence.ErrMalwareRejected()
+			}
 			return CreateResult{}, err
 		}
 	}

@@ -120,6 +120,14 @@ func run() int {
 	// Membersihkan sesi kedaluwarsa secara berkala; berhenti bersama ctx.
 	go authSvc.RunCleanup(ctx, 10*time.Minute)
 
+	// Pemindaian antivirus unggahan bukti (SEC-15, keputusan D38). Tanpa
+	// CLAMAV_ADDR, Scanner no-op dipakai agar dev/test tetap berjalan.
+	var avScanner evidence.Scanner = evidence.NoopScanner{}
+	if cfg.ClamAVAddr != "" {
+		avScanner = evidence.NewClamdScanner(cfg.ClamAVAddr, 30*time.Second)
+		logger.Info("pemindaian antivirus aktif", "addr", cfg.ClamAVAddr)
+	}
+
 	deps := Dependencies{
 		Config: cfg,
 		Pool:   pool,
@@ -129,6 +137,7 @@ func run() int {
 		Evidence: evidence.NewService(store, auditor, logger, evidence.Options{
 			MaxUploadBytes: cfg.MaxUploadBytes,
 			MaxFiles:       cfg.MaxFilesPerRequest,
+			Scanner:        avScanner,
 		}),
 		Notifier:      notification.New(mail, logger),
 		Captcha:       captchaVerifier,

@@ -17,10 +17,14 @@ ifeq ($(OS),Windows_NT)
   endif
 endif
 
-.PHONY: up migrate-up migrate-down run provision seed seed-demo seed-cases test test-integration test-e2e postman-env postman-run lint vuln security
+.PHONY: up up-av migrate-up migrate-down run provision seed seed-demo seed-cases test test-integration test-e2e postman-env postman-run lint vuln security
 
 up:
 	docker compose -f deploy/docker-compose.yml --env-file .env up -d db silo mailpit
+
+# Termasuk clamd (profil "av") untuk pemindaian antivirus unggahan bukti.
+up-av:
+	docker compose -f deploy/docker-compose.yml --env-file .env --profile av up -d db silo mailpit clamav
 
 migrate-up:
 	migrate -path migrations -database "$(MIGRATE_URL)" up

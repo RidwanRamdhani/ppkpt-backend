@@ -15,7 +15,7 @@ func AllActions() []string {
 		ActionMinutesGenerated,
 		ActionVerificationRecorded, ActionPartyAdded, ActionPartyUpdated,
 		ActionReviewRecorded, ActionReviewContinued, ActionReviewClosed,
-		ActionExamSessionCreated, ActionEvidenceUploaded, ActionEvidenceDownloaded,
+		ActionExamSessionCreated, ActionEvidenceUploaded, ActionEvidenceDownloaded, ActionEvidenceRejected,
 		ActionDeadlineWarningSent, ActionCaseConditionChanged, ActionReferralCreated,
 		ActionReferralUpdated, ActionRecoveryRecorded, ActionConclusionSaved,
 		ActionConclusionSubmitted, ActionDecisionRecorded, ActionDeliveryRecorded,

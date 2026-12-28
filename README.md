@@ -39,6 +39,21 @@ Di dev, `S3_ACCESS_KEY`/`S3_SECRET_KEY` boleh dikosongkan; aplikasi memakai
 `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` dari compose. Di produksi isi dengan
 service account Silo yang hanya berhak pada bucket bukti.
 
+### Pemindaian antivirus unggahan bukti (opsional, SEC-15)
+
+Unggahan bukti dapat dipindai clamd sebelum disimpan (keputusan D38 di
+`docs/DECISIONS.md`):
+
+```bash
+make up-av        # db, silo, mailpit, dan clamav (profil "av"; RAM ±1–1,5 GB)
+# isi CLAMAV_ADDR=localhost:3310 di .env lalu restart `make run`
+```
+
+Tanpa `CLAMAV_ADDR`, pemindaian nonaktif (scanner no-op). Bila clamd mati,
+unggahan tetap dilanjutkan (fail-open) dan kegagalan dicatat sebagai `WARN`;
+berkas terdeteksi ditolak **422** dan tercatat sebagai audit
+`EVIDENCE_REJECTED`.
+
 ```bash
 make seed                      # akun awal dari SEED_* di .env
 make seed-demo                 # akun demo (non-production)
@@ -78,6 +93,11 @@ make lint               # golangci-lint
 make test-e2e           # script curl end-to-end terhadap API sungguhan
 make postman-run        # koleksi Postman lewat Newman
 ```
+
+Bila clamd sedang berjalan (`make up-av`), set `CLAMAV_TEST_ADDR=localhost:3310`
+sebelum `make test-integration` agar integration test SEC-15
+(`TestUploadEvidence_MenolakBerkasTerinfeksiClamAV`) menjalankan pemindaian
+clamd sungguhan; tanpa itu test tersebut dilewati.
 
 Panduan lengkap (termasuk cara memakai Postman): `docs/TESTING_AUTH.md`.
 

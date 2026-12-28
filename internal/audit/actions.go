@@ -50,6 +50,7 @@ const (
 	ActionExamSessionCreated  = "EXAM_SESSION_CREATED"
 	ActionEvidenceUploaded    = "EVIDENCE_UPLOADED"
 	ActionEvidenceDownloaded  = "EVIDENCE_DOWNLOADED"
+	ActionEvidenceRejected    = "EVIDENCE_REJECTED"
 	ActionDeadlineWarningSent = "DEADLINE_WARNING_SENT"
 
 	// Kondisi, rujukan, dan pemulihan.

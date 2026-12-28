@@ -116,7 +116,7 @@ func TestValidate_MenerimaBerkasYangDidukung(t *testing.T) {
 		{name: "foto.jpg", content: []byte(jpegContent)},
 	})
 
-	files, err := svc.Validate(headers)
+	files, err := svc.Validate(context.Background(), headers)
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestValidate_MenolakExeYangDiubahNamanya(t *testing.T) {
 		{name: "laporan.pdf", content: []byte(exeContent)},
 	})
 
-	_, err := svc.Validate(headers)
+	_, err := svc.Validate(context.Background(), headers)
 	if err == nil {
 		t.Fatal("exe yang dinamai .pdf harus ditolak")
 	}
@@ -154,7 +154,7 @@ func TestValidate_MenolakJumlahBerkasBerlebih(t *testing.T) {
 		{name: "b.pdf", content: []byte(pdfContent)},
 	})
 
-	if _, err := svc.Validate(headers); err == nil {
+	if _, err := svc.Validate(context.Background(), headers); err == nil {
 		t.Fatal("jumlah berkas melebihi batas harus ditolak")
 	}
 }
@@ -165,7 +165,7 @@ func TestValidate_MenolakUkuranBerlebih(t *testing.T) {
 		{name: "besar.pdf", content: []byte(pdfContent)},
 	})
 
-	if _, err := svc.Validate(headers); err == nil {
+	if _, err := svc.Validate(context.Background(), headers); err == nil {
 		t.Fatal("berkas melebihi batas ukuran harus ditolak")
 	}
 }
@@ -174,7 +174,7 @@ func TestValidate_MenolakBerkasKosong(t *testing.T) {
 	svc := newTestService(t, &fakeStore{}, Options{MaxUploadBytes: 1 << 20, MaxFiles: 10})
 	headers := multipartHeaders(t, []testFile{{name: "kosong.pdf", content: []byte{}}})
 
-	if _, err := svc.Validate(headers); err == nil {
+	if _, err := svc.Validate(context.Background(), headers); err == nil {
 		t.Fatal("berkas kosong harus ditolak")
 	}
 }
@@ -187,7 +187,7 @@ func TestStoreFiles_CleanupMenghapusSemuaObjek(t *testing.T) {
 		{name: "b.png", content: []byte(pngContent)},
 	})
 
-	files, err := svc.Validate(headers)
+	files, err := svc.Validate(context.Background(), headers)
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestStoreFiles_GagalUnggahMembersihkanObjekSebelumnya(t *testing.T) {
 		{name: "a.pdf", content: []byte(pdfContent)},
 	})
 
-	files, err := svc.Validate(headers)
+	files, err := svc.Validate(context.Background(), headers)
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}

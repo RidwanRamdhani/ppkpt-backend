@@ -65,10 +65,11 @@ type DBTX interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// Options membatasi berkas yang diterima.
+// Options membatasi berkas yang diterima dan mengatur pemindaian malware.
 type Options struct {
-	MaxUploadBytes int64 // ukuran maksimum per berkas
-	MaxFiles       int   // jumlah maksimum berkas per permintaan
+	MaxUploadBytes int64   // ukuran maksimum per berkas
+	MaxFiles       int     // jumlah maksimum berkas per permintaan
+	Scanner        Scanner // nil = NoopScanner (pemindaian nonaktif)
 }
 
 // Service menyimpan berkas ke object storage dan metadata ke database.
@@ -76,6 +77,7 @@ type Service struct {
 	store          ObjectStore
 	audit          *audit.Service
 	logger         *slog.Logger
+	scanner        Scanner
 	maxUploadBytes int64
 	maxFiles       int
 }
@@ -95,10 +97,14 @@ func NewService(store ObjectStore, auditor *audit.Service, logger *slog.Logger, 
 	if auditor == nil {
 		auditor = audit.NewService()
 	}
+	if opts.Scanner == nil {
+		opts.Scanner = NoopScanner{}
+	}
 	return &Service{
 		store:          store,
 		audit:          auditor,
 		logger:         logger,
+		scanner:        opts.Scanner,
 		maxUploadBytes: opts.MaxUploadBytes,
 		maxFiles:       opts.MaxFiles,
 	}
@@ -135,10 +141,12 @@ type Actor struct {
 	IP     string
 }
 
-// Validate memeriksa jumlah, ukuran, dan tipe seluruh berkas berdasarkan isi.
-// Semua kesalahan dikembalikan sebagai AppError 422 agar handler cukup
-// meneruskannya ke httpx.WriteError.
-func (s *Service) Validate(headers []*multipart.FileHeader) ([]File, error) {
+// Validate memeriksa jumlah, ukuran, tipe isi, dan (bila Scanner aktif)
+// memindai seluruh berkas dari malware. Kesalahan validasi dikembalikan
+// sebagai AppError 422 agar handler cukup meneruskannya ke httpx.WriteError;
+// berkas terinfeksi dikembalikan sebagai *MalwareError apa adanya agar handler
+// dapat mencatat audit EVIDENCE_REJECTED sebelum memetakan ke 422.
+func (s *Service) Validate(ctx context.Context, headers []*multipart.FileHeader) ([]File, error) {
 	if len(headers) > s.maxFiles {
 		return nil, validationError("evidences",
 			fmt.Sprintf("Jumlah berkas melebihi batas %d berkas.", s.maxFiles))
@@ -146,7 +154,7 @@ func (s *Service) Validate(headers []*multipart.FileHeader) ([]File, error) {
 
 	files := make([]File, 0, len(headers))
 	for _, header := range headers {
-		file, err := s.validateOne(header)
+		file, err := s.validateOne(ctx, header)
 		if err != nil {
 			return nil, err
 		}
@@ -155,8 +163,9 @@ func (s *Service) Validate(headers []*multipart.FileHeader) ([]File, error) {
 	return files, nil
 }
 
-// validateOne memvalidasi satu berkas: ukuran, keterbacaan, dan tipe isi.
-func (s *Service) validateOne(header *multipart.FileHeader) (File, error) {
+// validateOne memvalidasi satu berkas: ukuran, keterbacaan, tipe isi, lalu
+// memindainya dengan Scanner.
+func (s *Service) validateOne(ctx context.Context, header *multipart.FileHeader) (File, error) {
 	if header == nil {
 		return File{}, validationError("evidences", "Berkas tidak valid.")
 	}
@@ -183,7 +192,34 @@ func (s *Service) validateOne(header *multipart.FileHeader) (File, error) {
 			"Tipe berkas tidak didukung. Gunakan PDF, JPG, atau PNG.")
 	}
 
+	if err := s.scanFile(ctx, header, name); err != nil {
+		return File{}, err
+	}
+
 	return File{Header: header, MIME: mimeType, Ext: ext}, nil
+}
+
+// scanFile memindai isi berkas yang sudah lolos allowlist tipe. Temuan malware
+// dikembalikan sebagai *MalwareError; kegagalan scanner (bukan temuan) bersifat
+// fail-open sesuai keputusan D38: berkas dilanjutkan dan kegagalan dicatat.
+func (s *Service) scanFile(ctx context.Context, header *multipart.FileHeader, name string) error {
+	f, err := header.Open()
+	if err != nil {
+		return validationError("evidences",
+			fmt.Sprintf("Berkas %q tidak dapat dibaca.", name))
+	}
+	defer func() { _ = f.Close() }()
+
+	clean, signature, scanErr := s.scanner.Scan(ctx, f)
+	if scanErr != nil {
+		s.logger.Warn("pemindaian antivirus gagal; berkas dilanjutkan tanpa pemindaian",
+			"file", name, "err", scanErr)
+		return nil
+	}
+	if !clean {
+		return &MalwareError{FileName: name, Signature: signature}
+	}
+	return nil
 }
 
 // detectContentType membaca awal berkas dan mengembalikan MIME berdasarkan isi.

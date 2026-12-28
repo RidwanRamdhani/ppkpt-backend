@@ -36,6 +36,9 @@ type Config struct {
 
 	MaxUploadBytes     int64
 	MaxFilesPerRequest int
+	// ClamAVAddr adalah alamat host:port clamd untuk pemindaian antivirus
+	// unggahan bukti (SEC-15). Kosong = pemindaian nonaktif.
+	ClamAVAddr string
 
 	CaptchaEnabled  bool
 	CaptchaProvider string
@@ -124,6 +127,7 @@ func Load() (Config, error) {
 		},
 		MaxUploadBytes:     int64(getenvInt("MAX_UPLOAD_BYTES", 10485760)),
 		MaxFilesPerRequest: getenvInt("MAX_FILES_PER_REQUEST", 10),
+		ClamAVAddr:         strings.TrimSpace(os.Getenv("CLAMAV_ADDR")),
 		CaptchaEnabled:     getenvBool("CAPTCHA_ENABLED", false),
 		CaptchaProvider:    getenv("CAPTCHA_PROVIDER", "turnstile"),
 		CaptchaSecret:      os.Getenv("CAPTCHA_SECRET"),
