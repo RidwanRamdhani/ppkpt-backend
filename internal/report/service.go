@@ -138,8 +138,26 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest, files []*multip
 	// kemungkinan duplikat tanpa memindai seluruh tabel (lihat insert).
 	fingerprint := Fingerprint(sub)
 
-	validated, err := s.evidence.Validate(files)
+	validated, err := s.evidence.Validate(ctx, files)
 	if err != nil {
+		var malware *evidence.MalwareError
+		if errors.As(err, &malware) {
+			if auditErr := s.auditor.Log(ctx, s.pool, audit.Event{
+				ActorType: audit.ActorReporter,
+				Action:    audit.ActionEvidenceRejected,
+				Entity:    "evidence",
+				IP:        ip,
+				Detail: map[string]any{
+					"file":      malware.FileName,
+					"signature": malware.Signature,
+					"engine":    "clamav",
+					"context":   "report_submit",
+				},
+			}); auditErr != nil {
+				s.logger.Error("report: gagal mencatat audit penolakan berkas", "err", auditErr)
+			}
+			return Result{}, evidence.ErrMalwareRejected()
+		}
 		return Result{}, err
 	}
 	// R10: bukti wajib minimal satu total — unggah berkas ATAU tautan (mis.
@@ -591,8 +609,27 @@ func (s *Service) Complete(ctx context.Context, r Report, additionalText string,
 		return Completion{}, appErr
 	}
 
-	validated, err := s.evidence.Validate(files)
+	validated, err := s.evidence.Validate(ctx, files)
 	if err != nil {
+		var malware *evidence.MalwareError
+		if errors.As(err, &malware) {
+			if auditErr := s.auditor.Log(ctx, s.pool, audit.Event{
+				ActorType: audit.ActorReporter,
+				Action:    audit.ActionEvidenceRejected,
+				Entity:    "report",
+				EntityID:  &r.ID,
+				IP:        ip,
+				Detail: map[string]any{
+					"file":      malware.FileName,
+					"signature": malware.Signature,
+					"engine":    "clamav",
+					"context":   "report_complete",
+				},
+			}); auditErr != nil {
+				s.logger.Error("report: gagal mencatat audit penolakan berkas", "err", auditErr)
+			}
+			return Completion{}, evidence.ErrMalwareRejected()
+		}
 		return Completion{}, err
 	}
 

@@ -34,6 +34,20 @@ services:
       - "1025:1025"   # SMTP (dipakai app)
       - "8025:8025"   # Web UI
 
+  # Pemindaian antivirus unggahan bukti (SEC-15). Opt-in lewat profil "av"
+  # karena RAM ±1–1,5 GB (signature DB dimuat ke memori); nyalakan dengan
+  # `make up-av` lalu isi CLAMAV_ADDR=localhost:3310 di .env.
+  clamav:
+    image: docker.io/clamav/clamav:latest
+    profiles: ["av"]
+    ports:
+      - "3310:3310"
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 15s
+      retries: 8
+      start_period: 90s
+
 volumes:
   dbdata: {}
   silodata: {}

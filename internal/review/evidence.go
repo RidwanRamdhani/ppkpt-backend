@@ -97,8 +97,28 @@ func (s *Service) UploadEvidence(
 		return UploadResult{}, httpx.ErrConflict("Berkas tidak dapat ditambahkan pada tahap kasus ini.")
 	}
 
-	validated, err := s.evidence.Validate(files)
+	validated, err := s.evidence.Validate(ctx, files)
 	if err != nil {
+		var malware *evidence.MalwareError
+		if errors.As(err, &malware) {
+			if auditErr := s.audit.Log(ctx, s.pool, audit.Event{
+				ActorType: audit.ActorUser,
+				UserID:    &actor.UserID,
+				Action:    audit.ActionEvidenceRejected,
+				Entity:    "report",
+				EntityID:  &reportID,
+				IP:        ip,
+				Detail: map[string]any{
+					"file":      malware.FileName,
+					"signature": malware.Signature,
+					"engine":    "clamav",
+					"context":   "case_evidence",
+				},
+			}); auditErr != nil {
+				s.logger.Error("review: gagal mencatat audit penolakan berkas", "err", auditErr)
+			}
+			return UploadResult{}, evidence.ErrMalwareRejected()
+		}
 		return UploadResult{}, err
 	}
 
