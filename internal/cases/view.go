@@ -79,8 +79,9 @@ type ListPage struct {
 }
 
 // ReporterView adalah identitas pelapor pada detail kasus Satgas. Untuk
-// anggota Satgas yang bukan PJ dan kasus rahasia, field identitas dikosongkan
-// dan Masked bernilai true.
+// anggota Satgas yang bukan PJ dan kasus rahasia, field identitas dikosongkan;
+// hanya usia, gender, kategori, dan institusi yang tetap ditampilkan dan
+// Masked bernilai true.
 type ReporterView struct {
 	Name        string `json:"name"`
 	Age         *int   `json:"age"`
@@ -289,18 +290,22 @@ type OfficialDetail struct {
 // maskedReporterName adalah nilai pengganti nama pelapor pada kasus rahasia.
 const maskedReporterName = "Dirahasiakan"
 
-// maskReporter mengosongkan identitas pelapor. Data yang tetap ditampilkan
-// (usia, gender, kategori, institusi) tidak cukup untuk mengenali pelapor dan
-// dibutuhkan untuk penanganan kasus.
+// maskReporter mengosongkan seluruh identitas pelapor lalu hanya mengisi
+// ulang data yang diizinkan: usia, gender, kategori, dan institusi.
+// Field baru pada ReporterView otomatis kosong kecuali eksplisit ditambahkan
+// di sini, sehingga penyamaran gagal-aman terhadap field masa depan.
 func maskReporter(r *ReporterView) {
 	if r == nil {
 		return
 	}
-	r.Name = maskedReporterName
-	r.IDNumber = ""
-	r.Phone = ""
-	r.Email = ""
-	r.Masked = true
+	*r = ReporterView{
+		Name:        maskedReporterName,
+		Age:         r.Age,
+		Gender:      r.Gender,
+		Category:    r.Category,
+		Institution: r.Institution,
+		Masked:      true,
+	}
 }
 
 // conclusionSummary membangun ringkasan dari nilai nullable hasil query.

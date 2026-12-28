@@ -10,13 +10,16 @@ import (
 func TestMaskReporter(t *testing.T) {
 	age := 21
 	view := &ReporterView{
-		Name:     "Nama Asli",
-		Age:      &age,
-		Gender:   "PEREMPUAN",
-		Category: "MAHASISWA",
-		IDNumber: "123456789",
-		Phone:    "+628123456789",
-		Email:    "asli@example.test",
+		Name:        "Nama Asli",
+		Age:         &age,
+		Gender:      "PEREMPUAN",
+		Category:    "MAHASISWA",
+		Institution: "Telkom University",
+		Faculty:     "Fakultas Rekayasa Industri",
+		Program:     "Informatika",
+		IDNumber:    "123456789",
+		Phone:       "+628123456789",
+		Email:       "asli@example.test",
 	}
 
 	maskReporter(view)
@@ -28,6 +31,8 @@ func TestMaskReporter(t *testing.T) {
 		"id_number": view.IDNumber,
 		"phone":     view.Phone,
 		"email":     view.Email,
+		"faculty":   view.Faculty,
+		"program":   view.Program,
 	} {
 		if value != "" {
 			t.Errorf("%s masih terisi: %q", field, value)
@@ -38,6 +43,12 @@ func TestMaskReporter(t *testing.T) {
 	}
 	if view.Category != "MAHASISWA" {
 		t.Error("kategori pelapor seharusnya tetap ada")
+	}
+	if view.Faculty != "" || view.Program != "" {
+		t.Errorf("faculty/program masih terisi: %q / %q", view.Faculty, view.Program)
+	}
+	if view.Institution != "Telkom University" {
+		t.Errorf("institusi seharusnya tetap ada: %q", view.Institution)
 	}
 }
 
