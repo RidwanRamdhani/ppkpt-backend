@@ -308,6 +308,62 @@ func maskReporter(r *ReporterView) {
 	}
 }
 
+// maskReporterParty mengosongkan seluruh identitas pihak yang berasal dari
+// pelapor (baris parties KORBAN saat reporter_is_victim=true) lalu hanya
+// mengisi ulang data yang diizinkan: gender, kategori, dan institusi. Field
+// baru pada PartyView otomatis kosong kecuali eksplisit ditambahkan di sini.
+func maskReporterParty(p *PartyView) {
+	if p == nil {
+		return
+	}
+	*p = PartyView{
+		ID:          p.ID,
+		PartyType:   p.PartyType,
+		Name:        maskedReporterName,
+		Gender:      p.Gender,
+		Category:    p.Category,
+		Institution: p.Institution,
+	}
+}
+
+// maskReporterParties menyamarkan seluruh baris parties KORBAN yang merupakan
+// salinan pelapor, beserta referensi nama pihak tersebut pada peserta sesi
+// pemeriksaan dan rujukan di detail kasus.
+func maskReporterParties(detail *SatgasDetail) {
+	if detail == nil {
+		return
+	}
+	maskedPartyIDs := make(map[int64]struct{})
+	for i := range detail.Parties {
+		if detail.Parties[i].PartyType != "KORBAN" {
+			continue
+		}
+		maskReporterParty(&detail.Parties[i])
+		maskedPartyIDs[detail.Parties[i].ID] = struct{}{}
+	}
+	if len(maskedPartyIDs) == 0 {
+		return
+	}
+	for i := range detail.Sessions {
+		for j := range detail.Sessions[i].Participants {
+			participant := &detail.Sessions[i].Participants[j]
+			if _, ok := maskedPartyIDs[participant.PartyID]; ok {
+				participant.PartyName = maskedReporterName
+			}
+		}
+	}
+	for i := range detail.Referrals {
+		ref := &detail.Referrals[i]
+		if ref.TargetPartyID == nil {
+			continue
+		}
+		if _, ok := maskedPartyIDs[*ref.TargetPartyID]; ok {
+			name := maskedReporterName
+			ref.TargetPartyName = &name
+		}
+	}
+}
+
 // conclusionSummary membangun ringkasan dari nilai nullable hasil query.
 func conclusionSummary(result, status *string, submittedAt *time.Time) *ConclusionSummary {
 	if result == nil && status == nil {
