@@ -97,6 +97,16 @@ func cleanupReports(t *testing.T, pool *pgxpool.Pool, prefix string) {
 	); err != nil {
 		t.Logf("bersihkan rekomendasi uji gagal (abaikan): %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		DELETE FROM session_participants
+		WHERE session_id IN (
+			SELECT es.id FROM examination_sessions es
+			JOIN reports r ON r.id = es.report_id
+			WHERE r.case_number LIKE $1
+		)`, prefix+"%",
+	); err != nil {
+		t.Logf("bersihkan peserta sesi uji gagal (abaikan): %v", err)
+	}
 	if _, err := pool.Exec(ctx,
 		`DELETE FROM reports WHERE case_number LIKE $1`, prefix+"%",
 	); err != nil {
@@ -127,6 +137,7 @@ type reportSeed struct {
 	condition        *string
 	assigned         *int64
 	confidential     bool
+	reporterIsVictim *bool
 	reporterName     string
 	reporterIDNumber string
 	violation        string
@@ -139,15 +150,19 @@ func (e *integrationEnv) report(seed reportSeed) int64 {
 	e.t.Helper()
 	ctx := context.Background()
 	caseNumber := e.prefix + seed.suffix
+	reporterIsVictim := true
+	if seed.reporterIsVictim != nil {
+		reporterIsVictim = *seed.reporterIsVictim
+	}
 
 	var id int64
 	err := e.pool.QueryRow(ctx, `
 		INSERT INTO reports
 			(case_number, pin_hash, channel, status, case_condition, reporter_is_victim,
 			 chronology, assigned_to, received_at, review_due_at, reporter_confidential)
-		VALUES ($1, 'x', 'HOTLINE', $2, $3, TRUE, 'Kronologi uji', $4, now(), $5, $6)
+		VALUES ($1, 'x', 'HOTLINE', $2, $3, $7, 'Kronologi uji', $4, now(), $5, $6)
 		RETURNING id`,
-		caseNumber, seed.status, seed.condition, seed.assigned, seed.reviewDue, seed.confidential,
+		caseNumber, seed.status, seed.condition, seed.assigned, seed.reviewDue, seed.confidential, reporterIsVictim,
 	).Scan(&id)
 	if err != nil {
 		e.t.Fatalf("buat laporan %s: %v", caseNumber, err)
@@ -232,6 +247,7 @@ func (e *integrationEnv) report(seed reportSeed) int64 {
 
 func strPtr(v string) *string { return &v }
 func int64Ptr(v int64) *int64 { return &v }
+func boolPtr(v bool) *bool    { return &v }
 
 func appErrStatus(t *testing.T, err error, want int) {
 	t.Helper()
@@ -922,10 +938,56 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		confidential: true, reporterName: "Rahasia-" + e.prefix,
 		reporterIDNumber: nik, violation: "PERUNDUNGAN", caseTaken: true,
 	})
+	// Tiru alur intake nyata: pelapor adalah korban sehingga parties KORBAN
+	// menyalin identitas pelapor.
+	if _, err := e.pool.Exec(ctx, `
+		UPDATE parties
+		SET name = $2, id_number = $3, contact = $4, faculty = 'FRI',
+		    program = 'Informatika', relation_to_other = 'Diri sendiri'
+		WHERE report_id = $1 AND party_type = 'KORBAN'`,
+		confidential, "Rahasia-"+e.prefix, nik, "+628123456789",
+	); err != nil {
+		t.Fatalf("salin identitas pelapor ke parties KORBAN: %v", err)
+	}
+	var korbanPartyID int64
+	if err := e.pool.QueryRow(ctx, `
+		SELECT id FROM parties WHERE report_id = $1 AND party_type = 'KORBAN'`,
+		confidential,
+	).Scan(&korbanPartyID); err != nil {
+		t.Fatalf("baca pihak KORBAN: %v", err)
+	}
+	var sessionID int64
+	if err := e.pool.QueryRow(ctx, `
+		INSERT INTO examination_sessions (report_id, examiner_id, session_date, summary)
+		VALUES ($1, $2, CURRENT_DATE, 'Sesi uji rahasia')
+		RETURNING id`, confidential, e.satgasA,
+	).Scan(&sessionID); err != nil {
+		t.Fatalf("buat sesi pemeriksaan: %v", err)
+	}
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO session_participants (session_id, party_id, role, exam_type)
+		VALUES ($1, $2, 'KORBAN', 'KORBAN')`, sessionID, korbanPartyID,
+	); err != nil {
+		t.Fatalf("buat peserta sesi: %v", err)
+	}
+	if _, err := e.pool.Exec(ctx, `
+		INSERT INTO referrals
+			(report_id, service_type, target_party_id, institution, referral_date, follow_up_status, notes, created_by)
+		VALUES ($1, 'PSIKOLOGIS', $2, 'Unit Uji', CURRENT_DATE, 'DIPROSES', 'Rujukan uji', $3)`,
+		confidential, korbanPartyID, e.satgasA,
+	); err != nil {
+		t.Fatalf("buat rujukan: %v", err)
+	}
 	submitted := e.report(reportSeed{
 		suffix: "12", status: "REKOMENDASI", assigned: int64Ptr(e.satgasA),
 		reporterName: "Pelapor-Umum-" + e.prefix, reporterIDNumber: nik,
 		violation: "FISIK", conclusion: true,
+	})
+	separateVictim := e.report(reportSeed{
+		suffix: "13", status: "DILAPORKAN", assigned: int64Ptr(e.satgasA),
+		confidential: true, reporterIsVictim: boolPtr(false),
+		reporterName:     "Rahasia-BukanKorban-" + e.prefix,
+		reporterIDNumber: nik, violation: "PERUNDUNGAN", caseTaken: true,
 	})
 
 	t.Run("penyamaran pelapor untuk Satgas non-PJ", func(t *testing.T) {
@@ -957,17 +1019,51 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 			t.Error("Satgas non-PJ tidak boleh ditandai PJ")
 		}
 
+		var victim *cases.PartyView
+		for i := range detail.Parties {
+			if detail.Parties[i].PartyType == "KORBAN" {
+				victim = &detail.Parties[i]
+				break
+			}
+		}
+		if victim == nil {
+			t.Fatal("partai KORBAN tidak ada di detail")
+		}
+		if victim.Name != "Dirahasiakan" || victim.IDNumber != "" || victim.Contact != "" ||
+			victim.Faculty != "" || victim.Program != "" || victim.RelationToOther != "" {
+			t.Errorf("partai KORBAN masih bocor: %+v", *victim)
+		}
+		if victim.Gender != "PEREMPUAN" || victim.Category != "MAHASISWA" ||
+			victim.Institution != "Telkom University" {
+			t.Errorf("field aman partai KORBAN hilang: %+v", *victim)
+		}
+		if len(detail.Sessions) != 1 || len(detail.Sessions[0].Participants) != 1 ||
+			detail.Sessions[0].Participants[0].PartyName != "Dirahasiakan" {
+			t.Errorf("nama peserta sesi KORBAN masih bocor: %+v", detail.Sessions)
+		}
+		if len(detail.Referrals) != 1 || detail.Referrals[0].TargetPartyName == nil ||
+			*detail.Referrals[0].TargetPartyName != "Dirahasiakan" {
+			t.Errorf("nama target rujukan KORBAN masih bocor: %+v", detail.Referrals)
+		}
+
 		raw, err := json.Marshal(detail)
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
-		if strings.Contains(string(raw), `"stored_name"`) || strings.Contains(string(raw), e.prefix+"-11") {
+		body := string(raw)
+		if strings.Contains(body, `"stored_name"`) || strings.Contains(body, e.prefix+"-11") {
 			t.Error("object key bukti tidak boleh dikirim ke klien")
 		}
-		if strings.Contains(string(raw), nik) {
+		if strings.Contains(body, nik) {
 			t.Error("NIK pelapor rahasia tidak boleh muncul di respons")
 		}
-		if strings.Contains(string(raw), "FRI") || strings.Contains(string(raw), "Informatika") {
+		if strings.Contains(body, "Rahasia-"+e.prefix) {
+			t.Error("nama pelapor rahasia tidak boleh muncul di respons")
+		}
+		if strings.Contains(body, "+628123456789") {
+			t.Error("kontak pelapor rahasia tidak boleh muncul di respons")
+		}
+		if strings.Contains(body, "FRI") || strings.Contains(body, "Informatika") {
 			t.Error("faculty/program pelapor rahasia tidak boleh muncul di respons")
 		}
 	})
@@ -996,6 +1092,54 @@ func TestIntegrasiDetailKasus(t *testing.T) {
 		}
 		if !detail.IsPJ || !detail.CanVerify {
 			t.Errorf("flag PJ/verifikasi salah: is_pj=%v can_verify=%v", detail.IsPJ, detail.CanVerify)
+		}
+		var victim *cases.PartyView
+		for i := range detail.Parties {
+			if detail.Parties[i].PartyType == "KORBAN" {
+				victim = &detail.Parties[i]
+				break
+			}
+		}
+		if victim == nil {
+			t.Fatal("partai KORBAN tidak ada di detail PJ")
+		}
+		if victim.Name != "Rahasia-"+e.prefix || victim.IDNumber != nik ||
+			victim.Contact != "+628123456789" || victim.Faculty != "FRI" ||
+			victim.Program != "Informatika" {
+			t.Errorf("PJ seharusnya melihat partai KORBAN lengkap: %+v", *victim)
+		}
+		if len(detail.Sessions) != 1 || len(detail.Sessions[0].Participants) != 1 ||
+			detail.Sessions[0].Participants[0].PartyName != "Rahasia-"+e.prefix {
+			t.Errorf("nama peserta sesi KORBAN untuk PJ salah: %+v", detail.Sessions)
+		}
+		if len(detail.Referrals) != 1 || detail.Referrals[0].TargetPartyName == nil ||
+			*detail.Referrals[0].TargetPartyName != "Rahasia-"+e.prefix {
+			t.Errorf("nama target rujukan KORBAN untuk PJ salah: %+v", detail.Referrals)
+		}
+	})
+
+	t.Run("partai KORBAN korban terpisah tidak disamarkan", func(t *testing.T) {
+		view, err := e.svc.Detail(ctx, cases.Actor{UserID: e.satgasB, Role: auth.RoleSatgas}, separateVictim, "")
+		if err != nil {
+			t.Fatalf("Detail: %v", err)
+		}
+		detail := view.(*cases.SatgasDetail)
+		if detail.Reporter == nil || !detail.Reporter.Masked ||
+			detail.Reporter.Name != "Dirahasiakan" {
+			t.Fatalf("pelapor rahasia tidak disamarkan: %+v", detail.Reporter)
+		}
+		var victim *cases.PartyView
+		for i := range detail.Parties {
+			if detail.Parties[i].PartyType == "KORBAN" {
+				victim = &detail.Parties[i]
+				break
+			}
+		}
+		if victim == nil {
+			t.Fatal("partai KORBAN tidak ada di detail")
+		}
+		if victim.Name != "KORBAN-"+e.prefix+"-0" {
+			t.Errorf("korban terpisah tidak boleh ikut disamarkan: %+v", *victim)
 		}
 	})
 

@@ -302,6 +302,9 @@ func (s *Service) loadSatgasDetail(ctx context.Context, reportID, userID int64, 
 	isPJ := access.assignedTo != nil && *access.assignedTo == userID
 	if row.ReporterConfidential && !isPJ {
 		maskReporter(detail.Reporter)
+		if row.ReporterIsVictim {
+			maskReporterParties(detail)
+		}
 	}
 	detail.IsPJ = isPJ
 	detail.CanVerify = isPJ && access.status == string(workflow.Dilaporkan)

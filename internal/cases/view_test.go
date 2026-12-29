@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/referral"
+	"github.com/RidwanRamdhani/ppkpt-backend/internal/review"
 )
 
 func TestMaskReporter(t *testing.T) {
@@ -55,6 +58,110 @@ func TestMaskReporter(t *testing.T) {
 func TestMaskReporterNilAman(t *testing.T) {
 	maskReporter(nil)
 }
+
+func TestMaskReporterParty(t *testing.T) {
+	view := &PartyView{
+		ID:              7,
+		PartyType:       "KORBAN",
+		Name:            "Nama Asli",
+		Gender:          "PEREMPUAN",
+		Category:        "MAHASISWA",
+		Institution:     "Telkom University",
+		Faculty:         "FRI",
+		Program:         "Informatika",
+		IDNumber:        "123456789",
+		Contact:         "+628123456789",
+		RelationToOther: "Diri sendiri",
+	}
+
+	maskReporterParty(view)
+
+	if view.Name != maskedReporterName {
+		t.Errorf("nama pihak = %q, ingin %q", view.Name, maskedReporterName)
+	}
+	for field, value := range map[string]string{
+		"id_number":         view.IDNumber,
+		"contact":           view.Contact,
+		"faculty":           view.Faculty,
+		"program":           view.Program,
+		"relation_to_other": view.RelationToOther,
+	} {
+		if value != "" {
+			t.Errorf("%s masih terisi: %q", field, value)
+		}
+	}
+	if view.ID != 7 || view.PartyType != "KORBAN" {
+		t.Errorf("identitas teknis pihak berubah: %+v", view)
+	}
+	if view.Gender != "PEREMPUAN" || view.Category != "MAHASISWA" || view.Institution != "Telkom University" {
+		t.Errorf("field aman pihak hilang: %+v", view)
+	}
+	maskReporterParty(nil)
+}
+
+func TestMaskReporterParties(t *testing.T) {
+	targetID := int64(7)
+	refName := "Nama Asli"
+	detail := &SatgasDetail{
+		Parties: []PartyView{
+			{
+				ID: 7, PartyType: "KORBAN", Name: "Nama Asli", Gender: "PEREMPUAN",
+				Category: "MAHASISWA", Institution: "Telkom University", IDNumber: "123",
+				Contact: "0812", Faculty: "FRI", Program: "Informatika", RelationToOther: "Diri sendiri",
+			},
+			{
+				ID: 8, PartyType: "TERLAPOR", Name: "Nama Terlapor", Gender: "LAKI_LAKI",
+				Category: "MAHASISWA", Institution: "Telkom University", IDNumber: "456",
+			},
+			{
+				ID: 9, PartyType: "SAKSI", Name: "Nama Saksi", IDNumber: "789",
+			},
+		},
+		Sessions: []review.SessionView{{
+			ID: 1,
+			Participants: []review.SessionParticipantView{
+				{PartyID: 7, PartyType: "KORBAN", PartyName: "Nama Asli"},
+				{PartyID: 8, PartyType: "TERLAPOR", PartyName: "Nama Terlapor"},
+			},
+		}},
+		Referrals: []referral.ReferralView{
+			{ID: 1, TargetPartyID: &targetID, TargetPartyName: &refName},
+			{ID: 2, TargetPartyName: strPtrView("Tanpa Target")},
+		},
+	}
+
+	maskReporterParties(detail)
+
+	if detail.Parties[0].Name != maskedReporterName || detail.Parties[0].IDNumber != "" ||
+		detail.Parties[0].Faculty != "" || detail.Parties[0].Program != "" || detail.Parties[0].Contact != "" {
+		t.Errorf("partai KORBAN masih bocor: %+v", detail.Parties[0])
+	}
+	if detail.Parties[0].Gender != "PEREMPUAN" || detail.Parties[0].Category != "MAHASISWA" ||
+		detail.Parties[0].Institution != "Telkom University" {
+		t.Errorf("field aman partai KORBAN hilang: %+v", detail.Parties[0])
+	}
+	if detail.Parties[1].Name != "Nama Terlapor" || detail.Parties[1].IDNumber != "456" {
+		t.Errorf("partai TERLAPOR ikut berubah: %+v", detail.Parties[1])
+	}
+	if detail.Parties[2].Name != "Nama Saksi" || detail.Parties[2].IDNumber != "789" {
+		t.Errorf("partai SAKSI ikut berubah: %+v", detail.Parties[2])
+	}
+	if detail.Sessions[0].Participants[0].PartyName != maskedReporterName {
+		t.Errorf("nama peserta KORBAN di sesi masih bocor: %+v", detail.Sessions[0].Participants[0])
+	}
+	if detail.Sessions[0].Participants[1].PartyName != "Nama Terlapor" {
+		t.Errorf("nama peserta TERLAPOR di sesi ikut berubah: %+v", detail.Sessions[0].Participants[1])
+	}
+	if detail.Referrals[0].TargetPartyName == nil || *detail.Referrals[0].TargetPartyName != maskedReporterName {
+		t.Errorf("nama target rujukan KORBAN masih bocor: %+v", detail.Referrals[0])
+	}
+	if detail.Referrals[1].TargetPartyName == nil || *detail.Referrals[1].TargetPartyName != "Tanpa Target" {
+		t.Errorf("rujukan tanpa target ikut berubah: %+v", detail.Referrals[1])
+	}
+	maskReporterParties(nil)
+}
+
+func strPtrView(v string) *string { return &v }
 
 func TestOfficialListTidakMemuatDataPihak(t *testing.T) {
 	submitted := time.Now()
